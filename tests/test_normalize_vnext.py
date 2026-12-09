@@ -1,0 +1,197 @@
+import json
+from importlib import import_module
+
+import numpy as np
+import pandas as pd
+import pytest
+from numpy.testing import assert_allclose, assert_array_equal
+
+from exp_heatmap.normalize import ASC, DESC, RANK, ZSCORE, normalize
+
+
+normalizer = import_module('exp_heatmap.normalize')
+
+
+def observations(chrom, raw, codes=None, a='NA', b='C_D', stat='xpehh'):
+    n = len(raw)
+    return pd.DataFrame({'CHROM': [str(chrom)] * n, 'variant_pos': np.arange(1, n + 1),
+                         'REF': ['A'] * n, 'ALT': ['C'] * n, 'population_a': [a] * n,
+                         'population_b': [b] * n, stat: raw, 'status_code': [0] * n if codes is None else codes})
+
+
+def write_raw(directory, frame, name='pair', a='NA', b='C_D', stat='xpehh', **fields):
+    directory.mkdir(exist_ok=True, parents=True)
+    path = directory / (name + '.tsv')
+    frame.to_csv(path, sep='\t', index=False, na_rep='NaN')
+    meta = dict(population_a=a, population_b=b, statistic=stat, assembly='GRCh37', dataset='1000G',
+                scientific_config_hash='config', grid_rule='union_mac', output_stage='raw', row_count=len(frame))
+    chroms = frame['CHROM'].unique()
+    if len(chroms) == 1:
+        meta.update(chromosome=chroms[0], grid_checksum=f'grid-{chroms[0]}')
+    else:
+        meta['grid_checksums'] = {c: f'grid-{c}' for c in chroms}
+    meta.update(fields)
+    path.with_suffix('.json').write_text(json.dumps(meta))
+    return path
+
+
+def normalized_files(path):
+    return sorted(f for f in path.rglob('*.tsv') if f.name != 'inventory.tsv')
+
+
+def read_result(path, stat='xpehh'):
+    return pd.read_csv(path, sep='\t', keep_default_na=False, dtype={'CHROM': str},
+                       na_values={c: ['NaN'] for c in [ASC, DESC, ZSCORE, stat]}, float_precision='round_trip')
+
+
+def test_gate_2c_hand_calculated_split_and_combined(tmp_path, monkeypatch):
+    monkeypatch.setattr(normalizer, 'CHUNK_ROWS', 2)
+    chr1 = observations(1, [-2., 0., 2., np.nan, np.inf])
+    chr2 = observations(2, [0., 5., -np.inf, 99.], [0, 0, 0, 1])
+    p1 = write_raw(tmp_path / 'raw' / '1', chr1)
+    p2 = write_raw(tmp_path / 'raw' / '2', chr2)
+    (p1.parent / 'inventory.tsv').write_text('file\n' + p1.name + '\n')
+    combined = write_raw(tmp_path / 'combined', pd.concat([chr1, chr2], ignore_index=True))
+    by_file = normalize([p2, p1], tmp_path / 'split')
+    together = normalize(combined, tmp_path / 'together')
+    # CLI supplied in either order; the reference distribution is independent of shard order.
+    in_order = normalize([p1, p2], tmp_path / 'in-order')
+    files = normalized_files(by_file)
+    assert [f.relative_to(by_file).as_posix() for f in files] == ['chr1/pair.tsv', 'chr2/pair.tsv']
+    for f in files:
+        assert f.read_bytes() == (together / f.relative_to(by_file)).read_bytes()
+        assert f.read_bytes() == (in_order / f.relative_to(by_file)).read_bytes()
+        meta = json.loads(f.with_suffix('.json').read_text())
+        assert meta['ranking_denominator'] == 5
+        assert meta['ranking_background']['eligible_per_chromosome'] == {'1': 3, '2': 2}
+        assert meta['ranking_background']['grid_checksums'] == {'1': 'grid-1', '2': 'grid-2'}
+        assert meta['output_stage'] == 'normalized'
+        assert meta['normalization_run']['software_versions']['python']
+        assert sum(meta['status_counts'].values()) == meta['row_count']
+        assert meta['normalization_methods'] == [RANK, ZSCORE]
+        assert meta['grid_checksum'] == 'grid-' + meta['chromosome']
+    frame = pd.concat([read_result(f) for f in files], ignore_index=True)
+    assert_array_equal(frame['xpehh'], [-2, 0, 2, np.nan, np.inf, 0, 5, -np.inf, 99])
+    assert_array_equal(frame['population_a'], ['NA'] * 9)
+    assert_array_equal(frame['status_code'], [0, 0, 0, 0, 0, 0, 0, 0, 1])
+    eligible = [0, 1, 2, 5, 6]
+    noneligible = [3, 4, 7, 8]
+    assert frame.loc[noneligible, [ASC, DESC, ZSCORE]].isna().all().all()
+    assert_allclose(frame.loc[eligible, ASC], -np.log10(np.array([1., 2., 4., 2., 5.]) / 5), atol=1e-14)
+    assert_allclose(frame.loc[eligible, DESC], -np.log10(np.array([5., 3., 2., 3., 1.]) / 5), atol=1e-14)
+    assert_allclose(frame.loc[eligible, ZSCORE], np.array([-3., -1., 1., -1., 4.]) / np.sqrt(28 / 5))
+    untied = frame.loc[[0, 2, 6]]
+    assert_allclose(10. ** -untied[ASC] + 10. ** -untied[DESC], 6 / 5)
+    assert abs(frame.loc[0, ASC] - np.log10(5)) < 1e-14
+    index = pd.read_csv(by_file / 'inventory.tsv', sep='\t')
+    assert set(index['file']) == {'chr1/pair.tsv', 'chr2/pair.tsv'}
+    assert set(index['ranking_denominator']) == {5}
+
+
+@pytest.mark.parametrize('raw,status,n', [([0.1] * 11, [0] * 11, 11),
+                                          ([44.], [0], 1), ([np.nan, np.inf, -np.inf, 4.], [0, 0, 0, 7], 0)])
+def test_constant_and_empty_reference(tmp_path, raw, status, n):
+    path = write_raw(tmp_path / 'raw', observations('1', raw, status))
+    out = normalize(path.parent, tmp_path / 'out')
+    frame = read_result(out / path.name)
+    assert frame[ZSCORE].isna().all()
+    if n:
+        assert_allclose(frame[ASC], np.log10(n))
+        assert_allclose(frame[DESC], np.log10(n))
+    else:
+        assert frame[[ASC, DESC]].isna().all().all()
+    assert json.loads((out / 'pair.json').read_text())['ranking_denominator'] == n
+
+
+def test_empty_grid_records_declared_chromosome(tmp_path):
+    path = write_raw(tmp_path / 'raw', observations('2', []), chromosome='2', grid_checksum='empty', grid_checksums=None)
+    out = normalize(path.parent, tmp_path / 'out')
+    assert read_result(out / path.name).empty
+    assert json.loads((out / 'pair.json').read_text())['ranking_background']['eligible_per_chromosome'] == {'2': 0}
+
+
+def test_excludes_other_pairs_and_statistics_and_selects_transform(tmp_path):
+    paths = [write_raw(tmp_path / 'a', observations(1, [1., 3.])),
+             write_raw(tmp_path / 'b', observations(1, [100., 200.], a='C_D', b='NA'), a='C_D', b='NA'),
+             write_raw(tmp_path / 'c', observations(1, [1., 3., 7.], stat='hudson_fst'), stat='hudson_fst')]
+    out = normalize(paths, tmp_path / 'out', methods=ZSCORE)
+    files = normalized_files(out)
+    assert len(files) == 3
+    for f in files:
+        meta = json.loads(f.with_suffix('.json').read_text())
+        frame = read_result(f, meta['statistic'])
+        assert ZSCORE in frame and ASC not in frame and DESC not in frame
+        raw = frame[meta['statistic']].to_numpy()
+        assert_allclose(frame[ZSCORE], (raw - raw.mean()) / raw.std(ddof=0))
+        assert meta['normalization_denominator'] == len(frame) and meta['ranking_denominator'] is None
+
+
+@pytest.mark.parametrize('changes,match', [({'assembly': 'GRCh38'}, 'assembly'),
+                                          ({'scientific_config_hash': 'other'}, 'scientific_config_hash'),
+                                          ({'grid_rule': 'uniform_maf'}, 'grid_rule'),
+                                          ({'dataset': 'HGDP'}, 'dataset')])
+def test_rejects_mismatched_scientific_settings(tmp_path, changes, match):
+    first = write_raw(tmp_path / 'one', observations(1, [2.]))
+    second = write_raw(tmp_path / 'two', observations(2, [1.]), **changes)
+    with pytest.raises(ValueError, match=match):
+        normalize([first, second], tmp_path / 'out')
+    assert not (tmp_path / 'out').exists()
+
+
+def test_duplicate_chromosome_or_incomplete_background(tmp_path):
+    first = write_raw(tmp_path / 'one', observations(1, [2.]))
+    dup = write_raw(tmp_path / 'second', observations(1, [1.]))
+    with pytest.raises(ValueError, match='Duplicate chromosome'):
+        normalize([first, dup], tmp_path / 'out')
+    with pytest.raises(ValueError, match='Duplicate normalization input'):
+        normalize([first, first.parent], tmp_path / 'out')
+    other = write_raw(tmp_path / 'other', observations(2, [2.], a='EUR'), a='EUR')
+    with pytest.raises(ValueError, match='Missing chromosome'):
+        normalize([first, other], tmp_path / 'out')
+
+
+def test_identities_with_same_position_and_chunk_boundaries(tmp_path, monkeypatch):
+    monkeypatch.setattr(normalizer, 'CHUNK_ROWS', 2)
+    frame = observations(1, [2., 3., 4., 1.])
+    frame['variant_pos'] = [1, 2, 2, 3]
+    frame.loc[2, 'ALT'] = 'G'
+    path = write_raw(tmp_path / 'raw', frame)
+    out = normalize(path, tmp_path / 'ok', methods=RANK)
+    assert ZSCORE not in read_result(out / path.name)
+    frame.loc[2, 'ALT'] = 'C'
+    write_raw(tmp_path / 'raw', frame)
+    with pytest.raises(ValueError, match='Duplicate marker'):
+        normalize(path, tmp_path / 'bad')
+    assert not (tmp_path / 'bad').exists()
+
+
+def test_rerank_wrong_file_or_malformed_status_rejected(tmp_path):
+    path = write_raw(tmp_path / 'raw', observations(1, [1.]))
+    out = normalize(path.parent, tmp_path / 'out')
+    with pytest.raises(ValueError, match='expects raw'):
+        normalize(out, tmp_path / 'twice')
+    wrong = write_raw(tmp_path / 'wrong', observations(1, [1.], [8]))
+    with pytest.raises(ValueError, match='Unknown status_code'):
+        normalize(wrong, tmp_path / 'bad')
+
+
+def test_copies_shared_population_counts_once(tmp_path):
+    shared = {'path': 'population-counts.npz', 'grid_checksum': 'grid-1'}
+    path = write_raw(tmp_path / 'raw', observations(1, [1.]), population_counts=shared)
+    write_raw(path.parent, observations(1, [2.], a='C_D', b='NA'), name='reversed', a='C_D', b='NA', population_counts=shared)
+    np.savez(path.parent / shared['path'], allele_counts=np.array([9]))
+    out = normalize(path.parent, tmp_path / 'out')
+    assert len(list(out.glob('*.npz'))) == 1
+    for filename in ['pair.json', 'reversed.json']:
+        meta = json.loads((out / filename).read_text())
+        assert meta['population_counts'] == shared
+        with np.load(out / meta['population_counts']['path']) as counts:
+            assert_array_equal(counts['allele_counts'], [9])
+
+
+def test_zscore_handles_neighboring_large_values_and_extreme_range(tmp_path):
+    numbers = [np.finfo(float).max, -np.finfo(float).max]
+    for i, raw in enumerate([numbers, [2. ** 1000, np.nextafter(2. ** 1000, np.inf)]]):
+        path = write_raw(tmp_path / f'in{i}', observations(1, raw))
+        out = normalize(path, tmp_path / f'out{i}', methods=ZSCORE)
+        assert_allclose(read_result(out / path.name)[ZSCORE], [1., -1.] if i == 0 else [-1., 1.])

@@ -1,0 +1,101 @@
+"""Portable provenance and atomic publication of one ExP result directory."""
+
+import csv
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+
+@contextmanager
+def output_directory(destination):
+    """Publish the complete run together without mixing it with existing results."""
+    destination = Path(destination).absolute()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.is_symlink() or (destination.exists() and
+            (not destination.is_dir() or any(destination.iterdir()))):
+        raise ValueError(f'Choose a new or empty output directory: {destination}')
+    stage = Path(tempfile.mkdtemp(prefix=f'.{destination.name}-', dir=destination.parent))
+    try:
+        yield stage
+        os.rename(stage, destination)
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
+
+
+def write_json(path, record):
+    Path(path).write_text(json.dumps(record, sort_keys=True, indent=2, allow_nan=False) + '\n', encoding='utf-8')
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def scientific_hash(settings):
+    data = json.dumps(settings, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    return hashlib.sha256(data.encode('utf-8')).hexdigest()
+
+
+def _allele_bytes(allele):
+    return allele.encode('ascii') if isinstance(allele, str) else bytes(allele)
+
+
+def grid_checksum(assembly, chromosome, positions, refs, alts):
+    """SHA-256 of a versioned assembly header and ordered CHROM/POS/REF/ALT TSV rows."""
+    validate_label(assembly, 'assembly')
+    validate_label(chromosome, 'chromosome')
+    digest = hashlib.sha256(f'ExP-grid-v1\t{assembly}\n'.encode('utf-8'))
+    prefix = chromosome.encode('utf-8') + b'\t'
+    for pos, ref, alt in zip(positions, refs, alts, strict=True):
+        digest.update(b''.join((prefix, str(int(pos)).encode('ascii'), b'\t', _allele_bytes(ref), b'\t', _allele_bytes(alt), b'\n')))
+    return digest.hexdigest()
+
+
+def validate_label(value, field):
+    if not isinstance(value, str) or not value.strip() or any(c in value for c in '\t\r\n\x00'):
+        raise ValueError(f'{field} must be a nonempty string without control delimiters')
+
+
+def write_inventory(directory):
+    """Derive the index from the adjacent authoritative JSON records."""
+    directory = Path(directory)
+    fields = ['file', 'sidecar', 'output_stage', 'dataset', 'assembly', 'chromosome',
+              'population_a', 'population_b', 'statistic', 'grid_checksum', 'row_count',
+              'ranking_denominator', 'persisted_representation']
+    with (directory / 'inventory.tsv').open('w', encoding='utf-8', newline='') as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields, delimiter='\t', lineterminator='\n')
+        writer.writeheader()
+        for metadata_path in sorted(directory.rglob('*.json')):
+            tsv = metadata_path.with_suffix('.tsv')
+            if tsv.is_file():
+                record = json.loads(metadata_path.read_text(encoding='utf-8'))
+                row = {key: record.get(key) for key in fields}
+                writer.writerow(dict(row, file=tsv.relative_to(directory), sidecar=metadata_path.relative_to(directory)))
+
+
+def run_provenance(command=None):
+    import getpass
+    import platform
+    import subprocess
+    from datetime import datetime, timezone
+    from importlib.metadata import version
+    from . import __version__
+
+    commit = None
+    package = Path(__file__).resolve().parent
+    if (package.parent.parent / '.git').exists():
+        try:
+            commit = subprocess.check_output(['git', '-C', str(package), 'rev-parse', 'HEAD'], text=True).strip()
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    return {'timestamp_utc': datetime.now(timezone.utc).isoformat(), 'operator': getpass.getuser(),
+            'command_line': command, 'software_versions': {'exp_heatmap': __version__, 'commit': commit,
+            'python': platform.python_version(), 'numpy': version('numpy'), 'scikit_allel': version('scikit-allel')}}
