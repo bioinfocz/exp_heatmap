@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import json
+from pathlib import Path
 import shutil
 
 import allel
@@ -174,7 +175,7 @@ def test_cli_filtered_xpehh_normalizes_and_plots_with_verified_provenance(prepar
     np.testing.assert_allclose(table["xpehh"], np.where(valid, direct, np.nan), rtol=1e-12, atol=1e-14)
     assert meta["status_counts"] == {reason: int((status == code).sum()) for reason, code in meta["status_codes"].items()}
 
-    invoke("normalize", raw, "-o", norm)
+    invoke("normalize", raw, "-o", norm, "--no-log")
     scored, normalized = pair_output(norm)
     assert normalized["output_stage"] == "normalized"
     assert normalized["ranking_denominator"] == int(valid.sum())
@@ -271,6 +272,7 @@ def test_failed_configuration_never_publishes_partial_pair_files(prepared, tmp_p
     result = invoke(*args, success=False)
     assert "cover" in result.output.lower()
     assert not target.exists() and not list(tmp_path.glob(".failed-*"))
+    assert not list(tmp_path.glob("failed*.failure.json"))
     target.mkdir()
     sentinel = target / "keep.tsv"
     sentinel.write_text("previous result\n")
@@ -299,9 +301,10 @@ def test_normalization_rejects_an_allele_count_archive_with_a_stale_digest(prepa
     with (raw / meta["population_counts"]["path"]).open("ab") as archive:
         archive.write(b"content changed since raw computation")
     target = tmp_path / "invalid-companion"
-    result = invoke("normalize", raw, "-o", target, success=False)
+    result = invoke("normalize", raw, "-o", target, "--no-log", success=False)
     assert "checksum" in result.output.lower() or "sha256" in result.output.lower()
     assert not target.exists()
+    assert not list(tmp_path.glob("invalid-companion*.failure.json"))
 
 
 def test_all_three_inventories_ignore_appledouble_metadata(prepared, tmp_path, monkeypatch):
@@ -324,7 +327,115 @@ def test_all_three_inventories_ignore_appledouble_metadata(prepared, tmp_path, m
         invoke("compute", store, full_panel, "-t", "hudson_fst", "--legacy", "--assembly", "GRCh37",
                "-o", legacy, "--no-log")
     # The raw source reader also encounters the synthetic Mac metadata here.
-    invoke("normalize", raw, "-o", norm)
+    invoke("normalize", raw, "-o", norm, "--no-log")
     for path, stage in ((raw, "raw"), (legacy, "legacy_compatibility"), (norm, "normalized")):
         assert (path / "._pair-0001.json").is_file() and (path / "._pair-0001.tsv").is_file()
         assert pair_output(path)[1]["output_stage"] == stage
+
+
+def test_compute_failure_keeps_traceback_discards_partial_pairs_and_allows_retry(prepared, tmp_path, monkeypatch):
+    from exp_heatmap import vnext_compute
+
+    _, store, _, *_ = prepared
+    panel = make_panel(tmp_path / 'three.tsv', range(7), ['A', 'A', 'B', 'B', 'C', 'C', 'C'])
+    dest = tmp_path / 'result'
+    monkeypatch.chdir(tmp_path)
+    compute_pair = vnext_compute.compute_pair
+    error = RuntimeError('second pair interrupted')
+
+    def fail_second(*args, pair, **kwargs):
+        if pair == ('A', 'C'):
+            assert list(tmp_path.glob('.result-*/pair-0001.tsv'))
+            raise error
+        return compute_pair(*args, pair=pair, **kwargs)
+
+    monkeypatch.setattr(vnext_compute, 'compute_pair', fail_second)
+    args = ['compute', str(store), str(panel), '-t', 'hudson_fst', '--assembly', 'GRCh37', '-o', str(dest)]
+    latest = tmp_path / 'result.failure.json'
+    attempts = []
+    for flags in ([], ['--no-log']):
+        result = CliRunner().invoke(cli, args + flags)
+        assert result.exit_code != 0 and result.exception is error
+        assert not dest.exists() and not list(tmp_path.glob('.result-*'))
+        report = json.loads(latest.read_text())
+        attempts.append(report['run_id'])
+        assert report['stage'] == 'compute' and report['statistic'] == 'hudson_fst'
+        assert report['pair'] == ['A', 'C'] and report['chromosome'] == '2'
+        assert report['input_shard'] == str(store) and report['target_output'] == str(dest)
+        assert report['exception_type'] == 'RuntimeError' and report['exception_message'] == str(error)
+        assert 'raise error' in report['traceback'] and report['software_versions']['exp_heatmap']
+        if flags:
+            assert report['log_file'] is None
+        else:
+            assert 'RuntimeError: second pair interrupted' in Path(report['log_file']).read_text()
+        assert (tmp_path / f'result.{attempts[-1]}.failure.json').read_bytes() == latest.read_bytes()
+    assert len(set(attempts)) == 2
+
+    monkeypatch.setattr(vnext_compute, 'compute_pair', compute_pair)
+    invoke(*args, '--no-log')
+    assert len(list(dest.glob('pair-*.tsv'))) == 3
+    assert len(list(tmp_path.glob('result.*.failure.json'))) == 2
+    assert json.loads(latest.read_text())['run_id'] == attempts[-1]
+
+
+def test_python_compute_preserves_backend_exception_if_diagnostics_fail(prepared, tmp_path, monkeypatch):
+    from exp_heatmap import run_failure, vnext_compute
+    from exp_heatmap.compute import compute
+
+    _, store, panel, *_ = prepared
+    error = ValueError('unexpected backend shape')
+
+    def bad_backend(*args, **kwargs):
+        raise error
+
+    def disk_full(*args):
+        raise OSError('disk full')
+
+    monkeypatch.setattr(vnext_compute, 'compute_pair', bad_backend)
+    monkeypatch.setattr(run_failure, '_publish_json', disk_full)
+    with pytest.raises(ValueError) as failed:
+        compute(store, panel, tmp_path / 'result', test='hudson_fst', assembly='GRCh37')
+    assert failed.value is error
+    assert not list(tmp_path.glob('*result*'))
+
+
+def test_recoverable_arithmetic_error_reports_the_pair_and_status(prepared, tmp_path, monkeypatch):
+    _, store, panel, *_ = prepared
+    monkeypatch.chdir(tmp_path)
+
+    def arithmetic_fault(*args):
+        raise FloatingPointError('backend arithmetic fault')
+
+    monkeypatch.setattr(allel, 'hudson_fst', arithmetic_fault)
+    dest = tmp_path / 'recoverable'
+    invoke('compute', store, panel, '-t', 'hudson_fst', '--assembly', 'GRCh37', '-o', dest)
+    rows, meta = pair_output(dest)
+    assert meta['status_counts']['computation_failed'] == rows.status_code.eq(6).sum() > 0
+    inventory = pd.read_csv(dest / 'inventory.tsv', sep='\t')
+    assert json.loads(inventory.run_status_counts.iloc[0]) == meta['status_counts']
+    log = next((tmp_path / 'logs').glob('*.log')).read_text()
+    assert "('North_Han', 'West')" in log and 'FloatingPointError: backend arithmetic fault' in log
+    assert not list(tmp_path.glob('*.failure.json'))
+
+
+def test_full_records_a_normalization_crash_with_its_own_stage(prepared, tmp_path, monkeypatch):
+    from exp_heatmap import normalize as normalizer
+
+    vcf, _, panel, pos, *_ = prepared
+    monkeypatch.chdir(tmp_path)
+
+    def bad_transform(*args):
+        raise RuntimeError('score transformation interrupted')
+
+    monkeypatch.setattr(normalizer, '_transform', bad_transform)
+    args = ['full', str(vcf), str(panel), '-o', 'workflow', '-t', 'hudson_fst', '--assembly', 'GRCh37',
+            '--start', str(pos[0]), '--end', str(pos[-1])]
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code != 0 and isinstance(result.exception, RuntimeError)
+    assert (tmp_path / 'workflow_compute' / 'inventory.tsv').is_file()
+    assert not (tmp_path / 'workflow_normalized').exists()
+    report = json.loads((tmp_path / 'workflow_normalized.failure.json').read_text())
+    assert report['stage'] == 'normalize' and report['statistic'] == 'hudson_fst'
+    assert report['pair'] == ['North_Han', 'West'] and report['chromosome'] == '2'
+    assert Path(report['input_shard']).name == 'pair-0001.tsv'
+    assert 'full' in Path(report['log_file']).name and 'bad_transform' in Path(report['log_file']).read_text()

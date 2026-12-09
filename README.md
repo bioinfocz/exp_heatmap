@@ -66,6 +66,12 @@ The sidecar records the scientific settings, input digests and run metadata. Its
 
 The optional provenance JSON accepts `dataset`, `dataset_release`, `individual_manifest_version`, `qc_policy`, `relatedness_policy`, `population_label_source`, `input_checksums`, `question`, and a `seed` with its exact `seed_expression`. [Example provenance and commands](scripts/validation/step2_run.py)
 
+### Diagnosing a failed run
+
+A zero denominator in Hudson FST produces status 3. When a statistic backend raises a recoverable arithmetic error, the log names the pair, affected eligible rows receive status 6, and the other pairs can finish. Input and configuration errors identify the setting or file to correct.
+
+If an unexpected exception stops `compute` or `normalize`, the command exits unsuccessfully and the Python API raises the original exception. The stage publishes results only after it finishes. When the destination’s parent is writable, look beside the requested output for `<destination>.failure.json`. It describes the latest failed attempt, including its time and run ID, the traceback, the active text log, and the statistic, chromosome, pair and input when known. Each failed attempt also has its own `<destination>.<run_id>.failure.json`. You can retry the same destination immediately. A successful retry leaves that failure history available. `--no-log` turns off the text file and keeps the JSON diagnostic.
+
 ### Top hits with z-scores
 
 To inspect the ten highest XP-EHH hits on chromosome 2 with z-scores from the full supplied background, open that chromosome's normalized file for the pair of interest. The example uses the descending tail and keeps ties for tenth place. The same file has the ascending tail for evidence in the other direction.

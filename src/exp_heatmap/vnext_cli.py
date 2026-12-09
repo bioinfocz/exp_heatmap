@@ -48,9 +48,14 @@ def run_compute(zarr_dir, panel_file, output, test, chunked, options):
 @click.argument('inputs', nargs=-1, required=True, type=click.Path(exists=True))
 @click.option('-o', '--out', required=True, type=click.Path(), help='New output directory.')
 @click.option('--method', multiple=True, type=click.Choice(['empirical_rank_score', 'genome_wide_zscore']), help='Repeat to request both methods. Both are produced by default.')
-def normalize_cmd(inputs, out, method):
+@click.option('--no-log', is_flag=True, help='Disable the text log.')
+@click.option('--verbose', is_flag=True, help='Show debug messages on the console.')
+def normalize_cmd(inputs, out, method, no_log, verbose):
     """Normalize matching raw chromosome outputs against their combined background."""
+    from .logging import setup_logging
     from .normalize import METHODS, normalize
+
+    setup_logging('normalize', log_to_file=not no_log, verbose=verbose)
     try:
         normalize(inputs, out, methods=method or METHODS, command=list(sys.argv))
     except (ValueError, OSError) as exc:

@@ -1,5 +1,7 @@
 """One-chromosome raw computation and schema-only reproduction of v1.3.2."""
 
+from collections.abc import Mapping
+from contextlib import ExitStack
 from itertools import combinations
 
 import allel
@@ -9,7 +11,8 @@ import zarr
 
 from . import compute_core
 from .vnext_inputs import accessible_bases, map_positions, read_chromosome
-from .vnext_io import grid_checksum, output_directory, run_provenance, scientific_hash, sha256_file, write_inventory, write_json
+from .run_failure import report_failures
+from .vnext_io import InputError, input_data, grid_checksum, output_directory, run_provenance, scientific_hash, sha256_file, write_inventory, write_json
 from .vnext_stats import STATISTICS, STATUS_CODES, compute_pair, select_grid
 
 
@@ -21,10 +24,12 @@ PROVENANCE_FIELDS = {'dataset', 'dataset_release', 'individual_manifest_version'
 def _provenance(metadata, data, panel_file, command):
     unknown = set(metadata) - PROVENANCE_FIELDS
     if unknown:
-        raise ValueError(f'Unrecognized provenance fields: {sorted(unknown)}')
+        raise InputError(f'Unrecognized provenance fields: {sorted(unknown)}')
     record = {key: metadata.get(key) for key in PROVENANCE_FIELDS}
     if record['seed'] is not None and not record['seed_expression']:
-        raise ValueError('Record the sampling expression when supplying a seed')
+        raise InputError('Record the sampling expression when supplying a seed')
+    if record['input_checksums'] is not None and not isinstance(record['input_checksums'], Mapping):
+        raise InputError('Provenance input_checksums must be an object')
     checksums = dict(record.get('input_checksums') or {})
     prepared_source = data.group.attrs.get('source_vcf_sha256')
     if prepared_source:
@@ -83,37 +88,44 @@ def compute_raw(zarr_dir, panel_file, output_dir, statistic='xpehh', *, assembly
                 min_ehh=0.05, gap_scale=20000, max_gap=200000, include_edges=False,
                 negative_fst='keep', window_size=13, use_threads=True, command=None):
     """Write pairwise raw values, site-level counts, sidecars and an inventory."""
-    if statistic not in STATISTICS:
-        raise ValueError(f'Unsupported statistic: {statistic}')
-    metadata = dict(metadata or {})
-    if assembly and metadata.get('assembly') and assembly != metadata['assembly']:
-        raise ValueError('Assembly conflicts with supplied provenance')
-    assembly = assembly or metadata.get('assembly')
-    prepared_assembly = zarr.open_group(str(zarr_dir), mode='r').attrs.get('assembly')
-    if assembly and prepared_assembly and assembly != prepared_assembly:
-        raise ValueError('Assembly conflicts with the prepared Zarr')
-    assembly = assembly or prepared_assembly
-    if not assembly:
-        raise ValueError('Declare the genome assembly at prepare, with --assembly, or in provenance JSON')
-    if legacy and (grid_rule not in (None, 'legacy_alt_af') or threshold != 0.05 or min_haplotypes != 2 or
-                   window_size != 13 or negative_fst != 'keep' or mac != 2 or not use_threads):
-        raise ValueError('Legacy compatibility uses the fixed v1.3.2 settings')
-    custom_xpehh = (genetic_map or accessibility_bed or min_ehh != 0.05 or gap_scale != 20000 or
-                    max_gap != 200000 or include_edges)
-    if custom_xpehh and (statistic != 'xpehh' or legacy):
-        raise ValueError('Custom integration options require corrected XP-EHH')
-    if (statistic != 'hudson_fst' and negative_fst != 'keep') or (statistic != 'delta_tajima_d' and window_size != 13):
-        raise ValueError('Set the negative-estimate policy for FST and window size for delta Tajima D')
-    if grid_rule is None:
-        grid_rule = 'legacy_alt_af' if legacy else ('uniform_maf' if statistic in ('xpehh', 'xpnsl') else 'none')
-    if statistic == 'delta_tajima_d' and not legacy and grid_rule != 'none':
-        raise ValueError('Corrected delta Tajima D requires the unfiltered biallelic SNP grid')
-    if grid_rule == 'hybrid':
-        raise ValueError('The guarded hybrid is a candidate for the site-count diagnostic')
-    if (grid_rule in ('none', 'union_mac') and threshold != .05) or (grid_rule != 'union_mac' and mac != 2):
-        raise ValueError('Use --threshold for frequency grids and --mac for union_mac')
-    with output_directory(output_dir) as stage:
+    with ExitStack() as run:
+        context = run.enter_context(report_failures(output_dir, 'compute', command, statistic=statistic))
+        context['input_shard'] = str(zarr_dir)
+        if statistic not in STATISTICS:
+            raise InputError(f'Unsupported statistic: {statistic}')
+        if metadata is not None and not isinstance(metadata, Mapping):
+            raise InputError('Provenance must be an object')
+        metadata = dict(metadata or {})
+        if assembly and metadata.get('assembly') and assembly != metadata['assembly']:
+            raise InputError('Assembly conflicts with supplied provenance')
+        assembly = assembly or metadata.get('assembly')
+        with input_data(zarr_dir):
+            prepared_assembly = zarr.open_group(str(zarr_dir), mode='r').attrs.get('assembly')
+        if assembly and prepared_assembly and assembly != prepared_assembly:
+            raise InputError('Assembly conflicts with the prepared Zarr')
+        assembly = assembly or prepared_assembly
+        if not assembly:
+            raise InputError('Declare the genome assembly at prepare, with --assembly, or in provenance JSON')
+        if legacy and (grid_rule not in (None, 'legacy_alt_af') or threshold != 0.05 or min_haplotypes != 2 or
+                       window_size != 13 or negative_fst != 'keep' or mac != 2 or not use_threads):
+            raise InputError('Legacy compatibility uses the fixed v1.3.2 settings')
+        custom_xpehh = (genetic_map or accessibility_bed or min_ehh != 0.05 or gap_scale != 20000 or
+                        max_gap != 200000 or include_edges)
+        if custom_xpehh and (statistic != 'xpehh' or legacy):
+            raise InputError('Custom integration options require corrected XP-EHH')
+        if (statistic != 'hudson_fst' and negative_fst != 'keep') or (statistic != 'delta_tajima_d' and window_size != 13):
+            raise InputError('Set the negative-estimate policy for FST and window size for delta Tajima D')
+        if grid_rule is None:
+            grid_rule = 'legacy_alt_af' if legacy else ('uniform_maf' if statistic in ('xpehh', 'xpnsl') else 'none')
+        if statistic == 'delta_tajima_d' and not legacy and grid_rule != 'none':
+            raise InputError('Corrected delta Tajima D requires the unfiltered biallelic SNP grid')
+        if grid_rule == 'hybrid':
+            raise InputError('The guarded hybrid is a candidate for the site-count diagnostic')
+        if (grid_rule in ('none', 'union_mac') and threshold != .05) or (grid_rule != 'union_mac' and mac != 2):
+            raise InputError('Use --threshold for frequency grids and --mac for union_mac')
+        stage = run.enter_context(output_directory(output_dir))
         data = read_chromosome(zarr_dir, panel_file)
+        context['chromosome'] = data.chromosome
         af = data.legacy_af() if grid_rule == 'legacy_alt_af' else None
         keep = select_grid(data.counts, grid_rule, threshold=threshold, mac=mac,
                            min_haplotypes=min_haplotypes, info_af=af).keep
@@ -176,12 +188,15 @@ def compute_raw(zarr_dir, panel_file, output_dir, statistic='xpehh', *, assembly
                 _write_pair(stage, pair_numbers[pair], pair, record, values, status, first, last, keys, ranks=df)
 
             compute_core.run(str(zarr_dir), str(panel_file), str(stage), test=statistic,
-                             d_tajima_d_size=window_size, chunked=chunked, output_writer=write_legacy)
+                             d_tajima_d_size=window_size, chunked=chunked, output_writer=write_legacy,
+                             on_pair_start=lambda pair: context.update(pair=pair))
         else:
             for i, (a, b) in enumerate(pairs, 1):
+                context['pair'] = (a, b)
                 if statistic in ('xpehh', 'xpnsl'):
                     options.update(haplotypes_a=data.haplotypes(a, indices), haplotypes_b=data.haplotypes(b, indices))
-                result = compute_pair(statistic, positions, counts[a], counts[b], **options)
+                result = compute_pair(statistic, positions, counts[a], counts[b], pair=(a, b), **options)
                 _write_pair(stage, i, (a, b), record, result.values, result.status_code, result.start_index,
                             result.end_index, keys)
+        context['pair'] = None
         write_inventory(stage)

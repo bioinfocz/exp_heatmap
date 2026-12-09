@@ -20,6 +20,7 @@ The `vNext` branch identifies itself as `1.4.0.dev0`. For an existing pipeline, 
 
 ### Fixed
 
+- An unexpected compute or normalization error now leaves a traceback and a run-specific failure report beside the output directory when writable. A failed stage can be retried at the same path. Recoverable arithmetic errors identify the affected pair in the log.
 - Hudson FST marks a zero denominator as undefined and supports keeping or clipping negative estimates. ΔTajima’s D returns raw differences for complete SNP-count windows and records both endpoints.
 - Plotting uses explicit pair identities for custom population labels and distinguishes alleles at the same coordinate. The default normalized FST heatmap shows the upper tail in both directions.
 

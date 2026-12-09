@@ -8,6 +8,8 @@ import allel
 from allel.stats.selection import compute_ihh_gaps
 import numpy as np
 
+from .vnext_io import InputError
+
 
 logger = logging.getLogger(__name__)
 
@@ -38,17 +40,17 @@ class PopulationCounts:
         for field in ("ac", "an", "usable_haps"):
             values = np.asarray(getattr(self, field))
             if values.ndim != 1 or values.dtype.kind not in "iu":
-                raise ValueError(f"{field} must be a one-dimensional integer array")
+                raise InputError(f"{field} must be a one-dimensional integer array")
             if values.dtype == np.uint64:
                 if values.size and values.max() > np.iinfo(np.int64).max:
-                    raise ValueError(f"{field} exceeds the supported count range")
+                    raise InputError(f"{field} exceeds the supported count range")
                 values = values.astype(np.int64)
             object.__setattr__(self, field, values)
         if self.ac.shape != self.an.shape or self.usable_haps.shape != self.an.shape:
-            raise ValueError("AC, AN and usable haplotype counts must align")
+            raise InputError("AC, AN and usable haplotype counts must align")
         if (np.any(self.ac < 0) or np.any(self.ac > self.an)
                 or np.any(self.usable_haps < 0) or np.any(self.usable_haps > self.an)):
-            raise ValueError("AC and usable haplotype counts must be between zero and AN")
+            raise InputError("AC and usable haplotype counts must be between zero and AN")
 
     def subset(self, index):
         return PopulationCounts(self.ac[index], self.an[index], self.usable_haps[index])
@@ -65,7 +67,7 @@ def count_population(haplotypes):
     """
     shape = haplotypes.shape
     if len(shape) not in (2, 3) or np.dtype(haplotypes.dtype).kind not in "iu":
-        raise ValueError("expected an integer haplotype or genotype array")
+        raise InputError("expected an integer haplotype or genotype array")
     ac = np.zeros(shape[0], dtype=np.int32)
     an = np.zeros_like(ac)
     axes = tuple(range(1, len(shape)))
@@ -74,7 +76,7 @@ def count_population(haplotypes):
         chunk = slice(start, start + 8192)
         block = np.asarray(haplotypes[chunk])
         if block.size and (block.min() < -1 or block.max() > 1):
-            raise ValueError("require biallelic genotypes encoded as 0, 1 or missing (-1)")
+            raise InputError("require biallelic genotypes encoded as 0, 1 or missing (-1)")
         ac[chunk] = np.count_nonzero(block == 1, axis=axes)
         an[chunk] = np.count_nonzero(block >= 0, axis=axes)
     return PopulationCounts(ac, an, an)
@@ -90,7 +92,7 @@ class GridSelection:
 def _positive_integer(value, name):
     if (isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer))
             or value < 1):
-        raise ValueError(f"{name} must be a positive integer")
+        raise InputError(f"{name} must be a positive integer")
 
 
 def _frequencies(count, number):
@@ -109,13 +111,13 @@ def select_grid(
     The hybrid candidate uses the fixed 5%, two-copy thresholds in the plan.
     """
     if not counts_by_pop or rule not in GRID_RULES:
-        raise ValueError(f"require population counts and a grid rule from {GRID_RULES}")
+        raise InputError(f"require population counts and a grid rule from {GRID_RULES}")
     _positive_integer(min_haplotypes, "min_haplotypes")
     _positive_integer(mac, "mac")
     if not np.isfinite(threshold) or not 0 <= threshold <= (1 if rule == "legacy_alt_af" else 0.5):
-        raise ValueError("frequency threshold is outside the range for this rule")
+        raise InputError("frequency threshold is outside the range for this rule")
     if rule == "hybrid" and (threshold != 0.05 or mac != 2):
-        raise ValueError("the hybrid diagnostic uses a local MAF of 0.05 and MAC of 2")
+        raise InputError("the hybrid diagnostic uses a local MAF of 0.05 and MAC of 2")
 
     n = len(next(iter(counts_by_pop.values())).ac)
     pooled_ac = np.zeros(n, dtype=np.int64)
@@ -134,7 +136,7 @@ def select_grid(
 
     for counts in counts_by_pop.values():
         if len(counts.ac) != n:
-            raise ValueError("population counts must use the same site grid")
+            raise InputError("population counts must use the same site grid")
         pooled_ac += counts.ac
         pooled_an += counts.an
         eligible = counts.usable_haps >= min_haplotypes
@@ -168,7 +170,7 @@ def select_grid(
             if af.ndim == 2:
                 af = np.nansum(af, axis=1)
             if af.shape != (n,):
-                raise ValueError("INFO/AF must align with the unfiltered site grid")
+                raise InputError("INFO/AF must align with the unfiltered site grid")
         keep = af > threshold
     elif rule == "uniform_maf":
         keep = _frequencies(pooled_mac, pooled_an) > threshold
@@ -195,34 +197,34 @@ class PairResult:
 
 def _haplotype_matrix(values, n):
     if values is None:
-        raise ValueError("the haplotype statistics require both phased haplotype arrays")
+        raise InputError("the haplotype statistics require both phased haplotype arrays")
     h = np.asarray(values)
     if h.ndim != 2 or h.shape[0] != n or h.dtype.kind not in "iu":
-        raise ValueError("haplotype arrays must be integer matrices aligned to the selected grid")
+        raise InputError("haplotype arrays must be integer matrices aligned to the selected grid")
     if h.size and (h.min() < -1 or h.max() > 1):
-        raise ValueError("haplotype arrays must be biallelic with -1 for missing calls")
+        raise InputError("haplotype arrays must be biallelic with -1 for missing calls")
     return h
 
 
 def _integration_options(positions, map_pos, is_accessible, min_ehh, gap_scale, max_gap):
     if not np.isfinite(min_ehh) or not 0 <= min_ehh <= 1:
-        raise ValueError("min_ehh must be between zero and one")
+        raise InputError("min_ehh must be between zero and one")
     for value, name in ((gap_scale, "gap_scale"), (max_gap, "max_gap")):
         if value is not None and (not isinstance(value, (int, np.integer)) or value < 0):
-            raise ValueError(f"{name} must be a nonnegative integer or None")
+            raise InputError(f"{name} must be a nonnegative integer or None")
     if map_pos is not None:
         map_pos = np.asarray(map_pos, dtype=float)
         if (map_pos.shape != positions.shape or not np.isfinite(map_pos).all()
                 or np.any(map_pos[1:] < map_pos[:-1])):
-            raise ValueError("genetic map positions must be finite, aligned and nondecreasing")
+            raise InputError("genetic map positions must be finite, aligned and nondecreasing")
         if np.any((positions[1:] == positions[:-1]) & (map_pos[1:] != map_pos[:-1])):
-            raise ValueError("co-located markers must have the same genetic map position")
+            raise InputError("co-located markers must have the same genetic map position")
     if is_accessible is not None:
         is_accessible = np.asarray(is_accessible)
         if is_accessible.ndim != 1 or is_accessible.dtype.kind != "b":
-            raise ValueError("accessibility must be a chromosome-wide boolean base mask")
+            raise InputError("accessibility must be a chromosome-wide boolean base mask")
         if len(positions) and len(is_accessible) < positions[-1]:
-            raise ValueError("accessibility mask does not cover the last variant")
+            raise InputError("accessibility mask does not cover the last variant")
         if len(positions) and len(is_accessible) == positions[-1]:
             # scikit-allel requires length > pos[-1]. Its gap slices use positions - 1.
             is_accessible = np.append(is_accessible, False)
@@ -243,7 +245,7 @@ def compute_pair(
     statistic, positions, counts_a, counts_b, *, haplotypes_a=None, haplotypes_b=None,
     min_haplotypes=2, map_pos=None, is_accessible=None, min_ehh=0.05, gap_scale=20000,
     max_gap=200000, include_edges=False, use_threads=True, negative_fst="keep",
-    window_size=13, masked_sites=None,
+    window_size=13, masked_sites=None, pair=None,
 ):
     """Compute one raw statistic on a preselected common marker grid.
 
@@ -257,20 +259,20 @@ def compute_pair(
     positions = np.asarray(positions)
     if (positions.ndim != 1 or positions.dtype.kind not in "iu" or np.any(positions < 1)
             or np.any(positions[1:] < positions[:-1])):
-        raise ValueError("variant positions must be positive, sorted integers on one chromosome")
+        raise InputError("variant positions must be positive, sorted integers on one chromosome")
     n = len(positions)
     if statistic not in STATISTICS or len(counts_a.ac) != n or len(counts_b.ac) != n:
-        raise ValueError("require a supported statistic and population counts aligned to the grid")
+        raise InputError("require a supported statistic and population counts aligned to the grid")
     _positive_integer(min_haplotypes, "min_haplotypes")
     _positive_integer(window_size, "window_size")
     if negative_fst not in ("keep", "clip"):
-        raise ValueError("negative_fst must be 'keep' or 'clip'")
+        raise InputError("negative_fst must be 'keep' or 'clip'")
     if masked_sites is None:
         masked_sites = np.zeros(n, dtype=bool)
     else:
         masked_sites = np.asarray(masked_sites)
         if masked_sites.dtype.kind != "b" or masked_sites.shape != (n,):
-            raise ValueError("masked_sites must be a boolean on the selected site grid")
+            raise InputError("masked_sites must be a boolean on the selected site grid")
 
     min_copies = max(2, min_haplotypes)
     hap_stat = statistic in ("xpehh", "xpnsl")
@@ -278,7 +280,7 @@ def compute_pair(
         h1 = _haplotype_matrix(haplotypes_a, n)
         h2 = _haplotype_matrix(haplotypes_b, n)
         if np.any(counts_a.usable_haps > h1.shape[1]) or np.any(counts_b.usable_haps > h2.shape[1]):
-            raise ValueError("usable haplotype count exceeds haplotype matrix width")
+            raise InputError("usable haplotype count exceeds haplotype matrix width")
         insufficient = (counts_a.usable_haps < min_copies) | (counts_b.usable_haps < min_copies)
     else:
         insufficient = (counts_a.an < min_copies) | (counts_b.an < min_copies)
@@ -325,7 +327,7 @@ def compute_pair(
                         status[(per_window < 3) & (status == 0)] = STATUS_CODES["masked"]
                         status[per_window == 0] = STATUS_CODES["monomorphic"]
         except ArithmeticError:
-            logger.exception("Arithmetic failure in the %s backend on this pair", statistic)
+            logger.exception("Arithmetic failure in the %s backend for population pair %s", statistic, pair)
             values = np.full(len(starts), np.nan)
             status[:] = STATUS_CODES["computation_failed"]
 

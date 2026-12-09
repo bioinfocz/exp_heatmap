@@ -1,7 +1,7 @@
 """Normalize raw, ordered population-pair statistics on a declared set of chromosomes."""
 
 from collections import defaultdict
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -11,7 +11,8 @@ from urllib.parse import quote
 import numpy as np
 import pandas as pd
 
-from .vnext_io import grid_checksum, output_directory, run_provenance, scientific_hash, sha256_file, write_inventory, write_json
+from .run_failure import report_failures
+from .vnext_io import InputError, input_data, grid_checksum, output_directory, run_provenance, scientific_hash, sha256_file, write_inventory, write_json
 from .vnext_stats import STATUS_CODES
 
 
@@ -43,64 +44,80 @@ def _paths(inputs):
             if candidate.name == 'inventory.tsv' or any(part.startswith('.') for part in relative.parts):
                 continue
             if candidate.suffix != '.tsv' or not candidate.is_file():
-                raise ValueError(f'Expected a raw TSV file at {candidate}')
+                raise InputError(f'Expected a raw TSV file at {candidate}')
             target = candidate.resolve()
             if target in files:
-                raise ValueError(f'Duplicate normalization input: {target}')
+                raise InputError(f'Duplicate normalization input: {target}')
             files.add(target)
     if not files:
-        raise ValueError('No raw TSV files found for normalization')
+        raise InputError('No raw TSV files found for normalization')
     return sorted(files)
 
 
 def _read_shard(path):
     sidecar = path.with_suffix('.json')
     if not sidecar.is_file():
-        raise ValueError(f'Missing raw-output sidecar {sidecar}')
-    meta = json.loads(sidecar.read_text(encoding='utf-8'))
+        raise InputError(f'Missing raw-output sidecar {sidecar}')
+    with input_data(sidecar):
+        meta = json.loads(sidecar.read_text(encoding='utf-8'))
     required = ('population_a', 'population_b', 'statistic', 'assembly', 'scientific_config_hash')
     if not isinstance(meta, dict) or any(not isinstance(meta.get(k), str) or not meta[k] for k in required):
-        raise ValueError(f'Incomplete pair/configuration metadata in {sidecar}; expected {required}')
+        raise InputError(f'Incomplete pair/configuration metadata in {sidecar}; expected {required}')
+    for field in ('settings', 'status_counts', 'software_versions', 'population_counts'):
+        if field in meta and not isinstance(meta[field], dict):
+            if field == 'population_counts' and meta[field] is None:
+                continue
+            raise InputError(f'Expected an object for {field} in {sidecar}')
     if meta.get('output_stage', 'raw') != 'raw':
-        raise ValueError(f'normalize expects raw statistic outputs: {sidecar}')
-    columns = pd.read_csv(path, sep='\t', nrows=0).columns.tolist()
+        raise InputError(f'normalize expects raw statistic outputs: {sidecar}')
+    with input_data(path):
+        columns = pd.read_csv(path, sep='\t', nrows=0).columns.tolist()
     missing = {'CHROM', 'variant_pos', 'status_code', meta['statistic']} - set(columns)
     if missing:
-        raise ValueError(f'Missing raw statistic columns {sorted(missing)} in {path}')
+        raise InputError(f'Missing raw statistic columns {sorted(missing)} in {path}')
     if {ASC, DESC, ZSCORE}.intersection(columns):
-        raise ValueError(f'Input {path} already contains normalized scores; supply the raw output')
+        raise InputError(f'Input {path} already contains normalized scores; supply the raw output')
     if ('REF' in columns) != ('ALT' in columns):
-        raise ValueError(f'Input {path} requires both REF and ALT when specifying alleles')
+        raise InputError(f'Input {path} requires both REF and ALT when specifying alleles')
     grids = meta.get('grid_checksums')
     if grids is None:
         chromosome = meta.get('chromosome')
         if chromosome is None:
             seen = set()
-            for block in pd.read_csv(path, sep='\t', usecols=['CHROM'], dtype=str,
-                                     keep_default_na=False, chunksize=CHUNK_ROWS):
-                seen.update(block['CHROM'].unique())
+            with input_data(path), pd.read_csv(path, sep='\t', usecols=['CHROM'], dtype=str,
+                                               keep_default_na=False, chunksize=CHUNK_ROWS) as chunks:
+                for block in chunks:
+                    seen.update(block['CHROM'].unique())
             if len(seen) != 1:
-                raise ValueError(f'{sidecar} needs a chromosome for an empty table or grid_checksums for multiple chromosomes')
+                raise InputError(f'{sidecar} needs a chromosome for an empty table or grid_checksums for multiple chromosomes')
             chromosome = seen.pop()
         grids = {str(chromosome): meta.get('grid_checksum')}
     if not isinstance(grids, dict) or not grids or any(
             not k or not isinstance(v, str) or not v for k, v in grids.items()):
-        raise ValueError(f'Missing chromosome-specific grid checksum(s) in {sidecar}')
+        raise InputError(f'Missing chromosome-specific grid checksum(s) in {sidecar}')
     declared = meta.get('chromosome')
     if declared is not None and set(grids) != {str(declared)}:
-        raise ValueError(f'Conflicting chromosome declarations in {sidecar}')
+        raise InputError(f'Conflicting chromosome declarations in {sidecar}')
     return _Shard(path, meta, grids, columns)
 
 
+@contextmanager
 def _chunks(shard, usecols=None):
     stat = shard.meta['statistic']
     # Preserve text values such as population/contig IDs named "NA" or "01".
     types = dict.fromkeys(shard.columns, str)
     types.update({stat: 'float64', 'variant_pos': 'int64', 'window_start': 'int64',
                   'window_end': 'int64', 'status_code': 'int64'})
-    return pd.read_csv(shard.path, sep='\t', usecols=usecols, dtype=types, keep_default_na=False,
-                       na_values={stat: ['', 'NaN', 'nan', 'NA']}, float_precision='round_trip',
-                       chunksize=CHUNK_ROWS)
+    def decoded_chunks(reader):
+        with input_data(shard.path):
+            yield from reader
+
+    with input_data(shard.path):
+        reader = pd.read_csv(shard.path, sep='\t', usecols=usecols, dtype=types, keep_default_na=False,
+                             na_values={stat: ['', 'NaN', 'nan', 'NA']}, float_precision='round_trip',
+                             chunksize=CHUNK_ROWS)
+    with reader:
+        yield decoded_chunks(reader)
 
 
 def _check_loci(block, last, source):
@@ -108,15 +125,15 @@ def _check_loci(block, last, source):
     positions = block['variant_pos']
     start, end = positions.iloc[0], positions.iloc[-1]
     if start < 1 or not positions.is_monotonic_increasing or (last and start < last[0]):
-        raise ValueError(f'Expected positive, sorted variant positions in {source}')
+        raise InputError(f'Expected positive, sorted variant positions in {source}')
     keys = ['variant_pos', 'REF', 'ALT'] if 'REF' in block else ['variant_pos']
     repeated = positions.duplicated(keep=False)
     if repeated.any() and block.loc[repeated, keys].duplicated().any():
-        raise ValueError(f'Duplicate marker identity in {source}')
+        raise InputError(f'Duplicate marker identity in {source}')
     if last and start == last[0]:
         first_keys = set(block.loc[positions == start, keys].itertuples(index=False, name=None))
         if first_keys.intersection(last[1]):
-            raise ValueError(f'Duplicate marker identity in {source}')
+            raise InputError(f'Duplicate marker identity in {source}')
     end_keys = set(block.loc[positions == end, keys].itertuples(index=False, name=None))
     if last and end == last[0]:
         end_keys.update(last[1])
@@ -124,14 +141,16 @@ def _check_loci(block, last, source):
 
 
 def _counts_path(counts, source_dir, checksums):
+    if not isinstance(counts, dict) or not isinstance(counts.get('path'), str):
+        raise InputError(f'Invalid population counts reference in {source_dir}')
     name = Path(counts['path'])
     src = (source_dir / name).resolve()
     if name.is_absolute() or not src.is_relative_to(source_dir) or not src.is_file():
-        raise ValueError(f'Invalid population counts path {name} in {source_dir}')
+        raise InputError(f'Invalid population counts path {name} in {source_dir}')
     if src not in checksums:
         checksums[src] = sha256_file(src)
     if counts.get('sha256', checksums[src]) != checksums[src]:
-        raise ValueError(f'Population counts SHA-256 checksum disagrees with sidecar for {src}')
+        raise InputError(f'Population counts SHA-256 checksum disagrees with sidecar for {src}')
     return src
 
 
@@ -142,35 +161,40 @@ def _expected_markers(shard, verified, checksums):
     chromosome, declared = next(iter(shard.grids.items()))
     companion = shard.meta.get('population_counts')
     if not companion:
-        raise ValueError(f'Missing per-population count archive in {shard.path.with_suffix(".json")}')
+        raise InputError(f'Missing per-population count archive in {shard.path.with_suffix(".json")}')
     source = _counts_path(companion, shard.path.parent, checksums)
-    with np.load(source, allow_pickle=False) as archive:
+    with input_data(source), np.load(source, allow_pickle=False) as archive:
         if not {'CHROM', 'variant_pos', 'REF', 'ALT', 'grid_checksum'} <= set(archive.files):
-            raise ValueError(f'Marker coordinates missing in population counts archive {source}')
+            raise InputError(f'Marker coordinates missing in population counts archive {source}')
         if str(archive['CHROM']) != chromosome or str(archive['grid_checksum']) != declared:
-            raise ValueError(f'Population counts grid differs from the declared chromosome/grid in {shard.path}')
+            raise InputError(f'Population counts grid differs from the declared chromosome/grid in {shard.path}')
         pos, ref, alt = (archive[name] for name in ('variant_pos', 'REF', 'ALT'))
     key = source, shard.meta['assembly'], chromosome
     if key not in verified:
         verified[key] = grid_checksum(shard.meta['assembly'], chromosome, pos, ref, alt)
     if verified[key] != declared:
-        raise ValueError(f'Population counts marker identities disagree with grid checksum in {shard.path}')
+        raise InputError(f'Population counts marker identities disagree with grid checksum in {shard.path}')
     if shard.meta['statistic'] != 'delta_tajima_d':
         return {'variant_pos': pos, 'REF': ref, 'ALT': alt}
     k = shard.meta.get('settings', {}).get('window_size')
     if type(k) is not int or k < 1:
-        raise ValueError(f'Declare the SNP window size in {shard.path.with_suffix(".json")}')
+        raise InputError(f'Declare the SNP window size in {shard.path.with_suffix(".json")}')
     stop = len(pos) // k * k
     start, end = slice(0, stop, k), slice(k - 1, stop, k)
     return {'variant_pos': pos[start], 'REF': ref[start], 'ALT': alt[start],
             'window_start': pos[start], 'window_end': pos[end]}
 
 
-def _fit(shards, statistic, verified_grids, checksums):
+def _single_chrom(chromosomes):
+    return next(iter(chromosomes)) if len(chromosomes) == 1 else None
+
+
+def _fit(shards, statistic, verified_grids, checksums, context):
     pieces = []
     counts = {}
     eligible = {}
     for shard in shards:
+        context.update(input_shard=str(shard.path), chromosome=_single_chrom(shard.grids))
         rows = 0
         expected = _expected_markers(shard, verified_grids, checksums)
         last = {}
@@ -185,36 +209,39 @@ def _fit(shards, statistic, verified_grids, checksums):
                     selected = slice(rows, rows + len(frame))
                     for field, column in expected.items():
                         if field not in frame:
-                            raise ValueError(f'Missing {field} for declared marker grid in {shard.path}')
+                            raise InputError(f'Missing {field} for declared marker grid in {shard.path}')
                         observed = frame[field].to_numpy(dtype='S' if field in ('REF', 'ALT') else None)
                         if not np.array_equal(observed, column[selected]):
-                            raise ValueError(f'{field} disagrees with the declared marker grid in {shard.path}')
+                            raise InputError(f'{field} disagrees with the declared marker grid in {shard.path}')
                 rows += len(frame)
                 for field in ('population_a', 'population_b'):
                     if field in frame and not frame[field].eq(shard.meta[field]).all():
-                        raise ValueError(f'{field} disagrees with sidecar in {shard.path}')
+                        raise InputError(f'{field} disagrees with sidecar in {shard.path}')
                 for chrom, block in frame.groupby('CHROM', sort=False):
+                    context['chromosome'] = chrom
                     if chrom not in shard.grids:
-                        raise ValueError(f'CHROM {chrom!r} disagrees with sidecar in {shard.path}')
+                        raise InputError(f'CHROM {chrom!r} disagrees with sidecar in {shard.path}')
                     last[chrom] = _check_loci(block, last.get(chrom), shard.path)
                     status = block['status_code'].to_numpy()
                     if status.min() < 0 or status.max() >= len(STATUS_CODES):
-                        raise ValueError(f'Unknown status_code in {shard.path}')
+                        raise InputError(f'Unknown status_code in {shard.path}')
                     counts[chrom] += np.bincount(status, minlength=len(STATUS_CODES))
                     raw = block[statistic].to_numpy()
                     valid = raw[(status == 0) & np.isfinite(raw)]
                     eligible[chrom] += valid.size
                     if valid.size:
                         pieces.append(valid)
+                context['chromosome'] = _single_chrom(shard.grids)
         if expected is not None and rows != len(expected['variant_pos']):
-            raise ValueError(f'Row count disagrees with the declared marker grid in {shard.path}')
+            raise InputError(f'Row count disagrees with the declared marker grid in {shard.path}')
         if 'status_counts' in shard.meta:
             observed = sum((counts[chrom] for chrom in shard.grids), np.zeros(len(STATUS_CODES), dtype=np.int64))
             declared = shard.meta['status_counts']
             if any(declared.get(key, 0) != observed[code] for key, code in STATUS_CODES.items()):
-                raise ValueError(f'status_counts disagree with TSV in {shard.path}')
+                raise InputError(f'status_counts disagree with TSV in {shard.path}')
         if shard.meta.get('row_count', rows) != rows:
-            raise ValueError(f'row_count disagrees with TSV in {shard.path}')
+            raise InputError(f'row_count disagrees with TSV in {shard.path}')
+    context.update(input_shard=None, chromosome=_single_chrom(counts))
     pooled = np.concatenate(pieces) if pieces else np.empty(0, dtype=np.float64)
     pieces.clear()
     pooled.sort()
@@ -294,7 +321,7 @@ def _copy_counts(meta, source_dir, output, copied, checksums):
     if not counts:
         return
     if counts.get('grid_checksum', meta['grid_checksum']) != meta['grid_checksum']:
-        raise ValueError(f'Population counts grid checksum disagrees with the marker grid in {source_dir}')
+        raise InputError(f'Population counts grid checksum disagrees with the marker grid in {source_dir}')
     src = _counts_path(counts, source_dir, checksums)
     checksum = checksums[src]
     key = src, output
@@ -323,60 +350,67 @@ def normalize(inputs, output_dir, methods=METHODS, *, command=None):
     When several statistics or chromosomes are present, results are grouped into
     per-statistic and per-chromosome plotting directories, respectively.
     """
-    if isinstance(methods, str):
-        methods = [methods]
-    methods = tuple(methods)
-    if not methods or set(methods) - set(METHODS):
-        raise ValueError(f'Choose one or more normalization methods from {METHODS}')
-    methods = tuple(method for method in METHODS if method in methods)
-    groups = defaultdict(list)
-    backgrounds = defaultdict(dict)
-    config = {}
-    software_versions = defaultdict(dict)
-    paths = _paths(inputs)
-    execution = dict(run_provenance(command), output=str(Path(output_dir).resolve()), methods=list(methods))
-    for path in paths:
-        shard = _read_shard(path)
-        a, b, stat = (shard.meta[field] for field in ('population_a', 'population_b', 'statistic'))
-        groups[(a, b, stat)].append(shard)
-        reference = config.setdefault(stat, shard.meta)
-        for field in ('assembly', 'dataset', 'dataset_release', 'scientific_config_hash', 'grid_rule'):
-            if shard.meta.get(field) != reference.get(field):
-                raise ValueError(f'Incompatible {field} for shared {stat} background in {shard.path}')
-        for software in ('exp_heatmap', 'scikit_allel'):
-            version = shard.meta.get('software_versions', {}).get(software)
-            if version is not None and software_versions[stat].setdefault(software, version) != version:
-                raise ValueError(f'Incompatible {software} versions for shared {stat} background')
-        for chrom, checksum in shard.grids.items():
-            if backgrounds[stat].setdefault(chrom, checksum) != checksum:
-                raise ValueError(f'Incompatible {stat} grid checksum on chromosome {chrom} in {shard.path}')
-    for stat, chroms in backgrounds.items():
-        if len({_chrom_dir(chrom).casefold() for chrom in chroms}) != len(chroms):
-            raise ValueError(f'Ambiguous chromosome labels for {stat}: {sorted(chroms)}')
+    with ExitStack() as run:
+        context = run.enter_context(report_failures(output_dir, 'normalize', command))
+        if isinstance(methods, str):
+            methods = [methods]
+        methods = tuple(methods)
+        if not methods or set(methods) - set(METHODS):
+            raise InputError(f'Choose one or more normalization methods from {METHODS}')
+        methods = tuple(method for method in METHODS if method in methods)
+        groups = defaultdict(list)
+        backgrounds = defaultdict(dict)
+        config = {}
+        software_versions = defaultdict(dict)
+        paths = _paths(inputs)
+        execution = dict(run_provenance(command), output=str(Path(output_dir).resolve()), methods=list(methods))
+        for path in paths:
+            context.update(input_shard=str(path), pair=None, statistic=None, chromosome=None)
+            shard = _read_shard(path)
+            a, b, stat = (shard.meta[field] for field in ('population_a', 'population_b', 'statistic'))
+            context.update(statistic=stat, pair=(a, b), chromosome=_single_chrom(shard.grids))
+            groups[(a, b, stat)].append(shard)
+            reference = config.setdefault(stat, shard.meta)
+            for field in ('assembly', 'dataset', 'dataset_release', 'scientific_config_hash', 'grid_rule'):
+                if shard.meta.get(field) != reference.get(field):
+                    raise InputError(f'Incompatible {field} for shared {stat} background in {shard.path}')
+            for software in ('exp_heatmap', 'scikit_allel'):
+                version = shard.meta.get('software_versions', {}).get(software)
+                if version is not None and software_versions[stat].setdefault(software, version) != version:
+                    raise InputError(f'Incompatible {software} versions for shared {stat} background')
+            for chrom, checksum in shard.grids.items():
+                if backgrounds[stat].setdefault(chrom, checksum) != checksum:
+                    raise InputError(f'Incompatible {stat} grid checksum on chromosome {chrom} in {shard.path}')
+        context.update(input_shard=None, pair=None, statistic=None, chromosome=None)
+        for stat, chroms in backgrounds.items():
+            if len({_chrom_dir(chrom).casefold() for chrom in chroms}) != len(chroms):
+                raise InputError(f'Ambiguous chromosome labels for {stat}: {sorted(chroms)}')
 
-    leaves = set()
-    copied = {}
-    checksums = {}
-    verified_grids = {}
-    with output_directory(output_dir) as stage:
-        stage = Path(stage)
+        leaves = set()
+        copied = {}
+        checksums = {}
+        verified_grids = {}
+        stage = run.enter_context(output_directory(output_dir))
         for (a, b, stat), shards in sorted(groups.items()):
+            context.update(statistic=stat, pair=(a, b), chromosome=None, input_shard=None)
             grids = {}
             for shard in shards:
                 if grids.keys() & shard.grids.keys():
-                    raise ValueError(f'Duplicate chromosome grid for ({a}, {b}, {stat}): {shard.path}')
+                    raise InputError(f'Duplicate chromosome grid for ({a}, {b}, {stat}): {shard.path}')
                 grids.update(shard.grids)
             if grids.keys() != backgrounds[stat].keys():
-                raise ValueError(f'Missing chromosome(s) {sorted(backgrounds[stat].keys() - grids.keys())} for ({a}, {b}, {stat})')
-            pooled, counts, eligible = _fit(shards, stat, verified_grids, checksums)
+                raise InputError(f'Missing chromosome(s) {sorted(backgrounds[stat].keys() - grids.keys())} for ({a}, {b}, {stat})')
+            pooled, counts, eligible = _fit(shards, stat, verified_grids, checksums, context)
             scorers = [(columns, fit(pooled)) for columns, fit in (TRANSFORMS[m] for m in methods)]
             group_run = dict(execution, inputs=[str(s.path) for s in shards])
             background = {'chromosomes': sorted(grids), 'grid_checksums': grids, 'eligible_per_chromosome': eligible,
                           'eligibility': 'status_code == 0 and finite raw statistic', 'total_eligible': len(pooled)}
             for shard in shards:
+                context.update(input_shard=str(shard.path), chromosome=_single_chrom(shard.grids))
                 with ExitStack() as stack:
                     handles = {}
                     for chrom, checksum in shard.grids.items():
+                        context['chromosome'] = chrom
                         output = stage
                         if len(backgrounds) > 1:
                             output /= 'stat-' + quote(stat, safe='')
@@ -411,11 +445,16 @@ def normalize(inputs, output_dir, methods=METHODS, *, command=None):
                         }
                         _copy_counts(meta, shard.path.parent, output, copied, checksums)
                         write_json(destination.with_suffix('.json'), meta)
+                    context['chromosome'] = _single_chrom(shard.grids)
                     with _chunks(shard) as chunks:
                         for frame in chunks:
+                            context['chromosome'] = _single_chrom(frame['CHROM'].unique())
                             scored = _transform(frame, stat, scorers)
                             for chrom, block in scored.groupby('CHROM', sort=False):
+                                context['chromosome'] = chrom
                                 block.to_csv(handles[chrom], sep='\t', index=False, header=False, na_rep='NaN')
+                            context['chromosome'] = _single_chrom(shard.grids)
+        context.update(input_shard=None, chromosome=None, pair=None, statistic=None)
         for leaf in sorted(leaves - {stage}):
             write_inventory(leaf)
         write_inventory(stage)

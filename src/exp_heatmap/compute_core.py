@@ -37,6 +37,7 @@ def run(
     d_tajima_d_size: int = 13,
     chunked: bool = False,
     output_writer=None,
+    on_pair_start=None,
 ):
     """
     Compute selection statistics for all population pairs and write one TSV per pair.
@@ -67,6 +68,8 @@ def run(
     nonempty_pair_count = 0
 
     for pair in pop_pairs:
+        if on_pair_start is not None:
+            on_pair_start(pair)
         if test in ["xpehh", "xpnsl"]:
             array_pop1 = xp_utils.get_haplotypes(gt, panel, pair[0])
             array_pop2 = xp_utils.get_haplotypes(gt, panel, pair[1])

@@ -3,12 +3,29 @@
 import csv
 import hashlib
 import json
+import logging
 import os
 import shutil
 import tempfile
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from zipfile import BadZipFile
 from pathlib import Path
+
+
+class InputError(ValueError):
+    """An expected input or configuration validation failure."""
+
+
+@contextmanager
+def input_data(source):
+    """Classify decoding and missing-file errors only while reading an input."""
+    try:
+        yield
+    except InputError:
+        raise
+    except (ValueError, FileNotFoundError, IsADirectoryError, EOFError, BadZipFile) as exc:
+        raise InputError(f'Invalid input {source}: {exc}') from exc
 
 
 @contextmanager
@@ -18,17 +35,21 @@ def output_directory(destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.is_symlink() or (destination.exists() and
             (not destination.is_dir() or any(destination.iterdir()))):
-        raise ValueError(f'Choose a new or empty output directory: {destination}')
+        raise InputError(f'Choose a new or empty output directory: {destination}')
     stage = Path(tempfile.mkdtemp(prefix=f'.{destination.name}-', dir=destination.parent))
     try:
         yield stage
         os.rename(stage, destination)
-    finally:
-        if stage.exists():
+    except BaseException:
+        try:
             if sys.version_info >= (3, 12):
                 shutil.rmtree(stage, onexc=_cleanup_error)
             else:
                 shutil.rmtree(stage, onerror=lambda fn, name, info: _cleanup_error(fn, name, info[1]))
+        except Exception:
+            with suppress(Exception):
+                logging.getLogger(__name__).warning('Could not clean staging directory %s', stage, exc_info=True)
+        raise
 
 
 def _cleanup_error(function, path, error):
@@ -71,7 +92,7 @@ def grid_checksum(assembly, chromosome, positions, refs, alts):
 
 def validate_label(value, field):
     if not isinstance(value, str) or not value.strip() or any(c in value for c in '\t\r\n\x00'):
-        raise ValueError(f'{field} must be a nonempty string without control delimiters')
+        raise InputError(f'{field} must be a nonempty string without control delimiters')
 
 
 def write_inventory(directory):

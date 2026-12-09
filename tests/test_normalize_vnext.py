@@ -259,3 +259,53 @@ def test_vnext_marker_keys_and_window_ends_align_to_full_count_grid(tmp_path, st
     with pytest.raises(ValueError, match=alter):
         normalize(path, tmp_path / 'bad')
     assert not (tmp_path / 'bad').exists()
+
+
+def test_standalone_normalize_logs_the_failing_shard_and_preserves_a_foreign_receipt(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from exp_heatmap.cli import cli
+
+    monkeypatch.chdir(tmp_path)
+    raw = tmp_path / 'raw'
+    write_raw(raw / '1', observations(1, [1., 2.]))
+    second = write_raw(raw / '2', observations(2, [3., 4.]))
+    dest = tmp_path / 'scores'
+    latest = tmp_path / 'scores.failure.json'
+    latest.write_text('belongs to another application')
+    transform = normalizer._transform
+    def fail_chr2(frame, *args):
+        if frame.CHROM.iloc[0] == '2':
+            raise ValueError('unexpected scoring error')
+        return transform(frame, *args)
+    monkeypatch.setattr(normalizer, '_transform', fail_chr2)
+
+    result = CliRunner().invoke(cli, ['normalize', str(raw), '-o', str(dest)])
+    assert result.exit_code != 0 and 'unexpected scoring error' in result.output
+    assert latest.read_text() == 'belongs to another application'
+    archived, = tmp_path.glob('scores.*.failure.json')
+    report = json.loads(archived.read_text())
+    assert report['exception_type'] == 'ValueError' and 'fail_chr2' in report['traceback']
+    assert report['pair'] == ['NA', 'C_D'] and report['chromosome'] == '2'
+    assert report['input_shard'] == str(second) and report['statistic'] == 'xpehh'
+    log_file, = (tmp_path / 'logs').glob('exp_heatmap_normalize_*.log')
+    assert report['log_file'] == str(log_file) and 'ValueError: unexpected scoring error' in log_file.read_text()
+    assert not dest.exists() and not list(tmp_path.glob('.scores-*'))
+
+    monkeypatch.setattr(normalizer, '_transform', transform)
+    assert len(normalized_files(normalize(raw, dest))) == 2
+
+
+@pytest.mark.parametrize('bad_input', ['sidecar', 'status', 'duplicate_grid'])
+def test_malformed_normalization_inputs_are_validation_errors(tmp_path, bad_input):
+    p = write_raw(tmp_path / 'raw', observations(1, [1., 2.]))
+    if bad_input == 'sidecar':
+        p.with_suffix('.json').write_text('{')
+    elif bad_input == 'status':
+        frame = observations(1, [1., 2.], codes=['invalid', '0'])
+        frame.to_csv(p, sep='\t', index=False)
+    else:
+        write_raw(p.parent, observations(1, [1., 2.]), name='duplicate')
+    dest = tmp_path / 'out'
+    with pytest.raises(ValueError):
+        normalize(p.parent, dest)
+    assert not dest.exists() and not list(tmp_path.glob('*.failure.json'))
