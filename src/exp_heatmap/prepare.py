@@ -4,6 +4,7 @@ import zarr
 
 from exp_heatmap import utils
 from exp_heatmap.logging import get_logger
+from exp_heatmap.vnext_io import sha256_file
 
 logger = get_logger(__name__)
 
@@ -54,6 +55,7 @@ def prepare(recode_file: str, zarr_dir: str) -> None:
     try:
         log_writer = LoggerWriter(logger, level=logger.debug)
         allel.vcf_to_zarr(recode_file, zarr_dir, fields="*", log=log_writer)
+        zarr.open_group(zarr_dir, mode="a").attrs["source_vcf_sha256"] = sha256_file(recode_file)
     except KeyboardInterrupt:
         logger.info("")
         sys.exit(1)

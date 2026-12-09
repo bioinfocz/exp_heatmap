@@ -1,4 +1,5 @@
 import click
+from exp_heatmap.vnext_cli import normalize_cmd, run_compute, scientific_options
 from exp_heatmap import __version__
 from exp_heatmap.logging import setup_logging, get_logger, get_log_file_path
 
@@ -38,6 +39,9 @@ def _parse_populations(populations):
 @click.version_option(__version__, '-v', '--version', prog_name='exp_heatmap')
 def cli():
     pass
+
+
+cli.add_command(normalize_cmd)
 
 
 @cli.command(name='filter-vcf', short_help='Keep only biallelic SNP records', context_settings=CONTEXT_SETTINGS)
@@ -107,8 +111,10 @@ def filter_vcf_cmd(input_vcf, output, chrom, start, end, no_log, verbose):
 @click.option('--dpi', type=int, default=400, show_default=True, help='DPI for saved static figures')
 @click.option('--no-log', is_flag=True, help='Disable logging to file')
 @click.option('--verbose', is_flag=True, help='Show detailed debug output in console')
-def full_cmd(vcf_file, panel_file, output, start, end, test, chunked, title, cmap, interactive, rank_scores, populations, max_columns, column_aggregation, dpi, no_log, verbose):
-    from exp_heatmap.compute import compute
+@scientific_options
+def full_cmd(vcf_file, panel_file, output, start, end, test, chunked, title, cmap, interactive, rank_scores, populations, max_columns, column_aggregation, dpi, no_log, verbose, **options):
+    from exp_heatmap.normalize import normalize
+    import sys
     from exp_heatmap.interactive import plot_interactive
     from exp_heatmap.plot import plot
     from exp_heatmap.prepare import prepare
@@ -125,7 +131,11 @@ def full_cmd(vcf_file, panel_file, output, start, end, test, chunked, title, cma
     
     # Compute
     compute_dir = f"{output}_compute"
-    compute(zarr_dir, panel_file, compute_dir, test, chunked)
+    run_compute(zarr_dir, panel_file, compute_dir, test, chunked, dict(options))
+    if not options["legacy"]:
+        normalized_dir = f"{output}_normalized"
+        normalize(compute_dir, normalized_dir, command=list(sys.argv))
+        compute_dir = normalized_dir
     
     # Plot
     plot_output = f"{output}_plot"
@@ -189,18 +199,18 @@ def prepare_cmd(vcf_file, output, no_log, verbose):
 @click.option('-c', '--chunked', is_flag=True, help='Use chunked array to avoid memory exhaustion')
 @click.option('--no-log', is_flag=True, help='Disable logging to file')
 @click.option('--verbose', is_flag=True, help='Show detailed debug output in console')
-def compute_cmd(zarr_dir, panel_file, output, test, chunked, no_log, verbose):
+@scientific_options
+def compute_cmd(zarr_dir, panel_file, output, test, chunked, no_log, verbose, **options):
     """
     <zarr_dir>  PATH  Directory with ZARR files from 'exp_heatmap prepare'
     <panel_file>  PATH  Population panel file
     """
-    from exp_heatmap.compute import compute
 
     setup_logging("compute", log_to_file=not no_log, verbose=verbose)
     logger = get_logger(__name__)
     logger.info("Starting compute command...")
     
-    compute(zarr_dir, panel_file, output, test, chunked)
+    run_compute(zarr_dir, panel_file, output, test, chunked, options)
     _finalize_log_file(logger)
 
 # plot command

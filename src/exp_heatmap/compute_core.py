@@ -36,6 +36,7 @@ def run(
     test="xpehh",
     d_tajima_d_size: int = 13,
     chunked: bool = False,
+    output_writer=None,
 ):
     """
     Compute selection statistics for all population pairs and write one TSV per pair.
@@ -127,8 +128,11 @@ def run(
             f"Pair {pair[0]} vs {pair[1]}: {valid_count} valid loci, {nan_count} NaN loci retained in output"
         )
 
-        result_path = os.path.join(output_dir, "_".join(pair) + ".tsv")
-        pair_df.to_csv(result_path, index=False, sep="\t")
+        if output_writer is None:
+            result_path = os.path.join(output_dir, "_".join(pair) + ".tsv")
+            pair_df.to_csv(result_path, index=False, sep="\t")
+        else:
+            output_writer(pair, pair_df)
 
     if nonempty_pair_count == 0:
         logger.warning("All population-pair outputs contain only NaN values.")

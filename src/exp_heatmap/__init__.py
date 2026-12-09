@@ -1,8 +1,10 @@
 from importlib import import_module
 
-__version__ = "1.3.2"
+__version__ = "1.4.0.dev0"
 
 _LAZY_EXPORTS = {
+    "compute_raw": ("vnext_compute", "compute_raw"),
+    "normalize": ("normalize", "normalize"),
     "prepare": ("prepare", "prepare"),
     "compute": ("compute", "compute"),
     "plot": ("plot", "plot"),
