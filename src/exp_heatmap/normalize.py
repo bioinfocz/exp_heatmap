@@ -54,7 +54,7 @@ def _paths(inputs):
     return sorted(files)
 
 
-def _read_shard(path):
+def _read_shard(path, context):
     sidecar = path.with_suffix('.json')
     if not sidecar.is_file():
         raise InputError(f'Missing raw-output sidecar {sidecar}')
@@ -63,6 +63,9 @@ def _read_shard(path):
     required = ('population_a', 'population_b', 'statistic', 'assembly', 'scientific_config_hash')
     if not isinstance(meta, dict) or any(not isinstance(meta.get(k), str) or not meta[k] for k in required):
         raise InputError(f'Incomplete pair/configuration metadata in {sidecar}; expected {required}')
+    chrom = meta.get('chromosome')
+    context.update(pair=(meta['population_a'], meta['population_b']), statistic=meta['statistic'],
+                   chromosome=str(chrom) if chrom is not None else None)
     for field in ('settings', 'status_counts', 'software_versions', 'population_counts'):
         if field in meta and not isinstance(meta[field], dict):
             if field == 'population_counts' and meta[field] is None:
@@ -171,7 +174,8 @@ def _expected_markers(shard, verified, checksums):
         pos, ref, alt = (archive[name] for name in ('variant_pos', 'REF', 'ALT'))
     key = source, shard.meta['assembly'], chromosome
     if key not in verified:
-        verified[key] = grid_checksum(shard.meta['assembly'], chromosome, pos, ref, alt)
+        with input_data(source):
+            verified[key] = grid_checksum(shard.meta['assembly'], chromosome, pos, ref, alt)
     if verified[key] != declared:
         raise InputError(f'Population counts marker identities disagree with grid checksum in {shard.path}')
     if shard.meta['statistic'] != 'delta_tajima_d':
@@ -366,9 +370,9 @@ def normalize(inputs, output_dir, methods=METHODS, *, command=None):
         execution = dict(run_provenance(command), output=str(Path(output_dir).resolve()), methods=list(methods))
         for path in paths:
             context.update(input_shard=str(path), pair=None, statistic=None, chromosome=None)
-            shard = _read_shard(path)
+            shard = _read_shard(path, context)
             a, b, stat = (shard.meta[field] for field in ('population_a', 'population_b', 'statistic'))
-            context.update(statistic=stat, pair=(a, b), chromosome=_single_chrom(shard.grids))
+            context['chromosome'] = _single_chrom(shard.grids)
             groups[(a, b, stat)].append(shard)
             reference = config.setdefault(stat, shard.meta)
             for field in ('assembly', 'dataset', 'dataset_release', 'scientific_config_hash', 'grid_rule'):

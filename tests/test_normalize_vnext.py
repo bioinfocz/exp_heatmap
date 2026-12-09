@@ -292,7 +292,9 @@ def test_standalone_normalize_logs_the_failing_shard_and_preserves_a_foreign_rec
     assert not dest.exists() and not list(tmp_path.glob('.scores-*'))
 
     monkeypatch.setattr(normalizer, '_transform', transform)
-    assert len(normalized_files(normalize(raw, dest))) == 2
+    retry = CliRunner().invoke(cli, ['normalize', str(raw), '-o', str(dest)])
+    assert retry.exit_code == 0 and 'Log file: ' in retry.output
+    assert len(normalized_files(dest)) == 2
 
 
 @pytest.mark.parametrize('bad_input', ['sidecar', 'status', 'duplicate_grid'])
@@ -309,3 +311,15 @@ def test_malformed_normalization_inputs_are_validation_errors(tmp_path, bad_inpu
     with pytest.raises(ValueError):
         normalize(p.parent, dest)
     assert not dest.exists() and not list(tmp_path.glob('*.failure.json'))
+
+
+def test_shard_read_error_preserves_context_from_the_sidecar(tmp_path, monkeypatch):
+    path = write_raw(tmp_path / 'raw', observations('7', [1., 2.]))
+    def interrupted(*args, **kwargs):
+        raise OSError('input device error')
+    monkeypatch.setattr(pd, 'read_csv', interrupted)
+    with pytest.raises(OSError, match='input device error'):
+        normalize(path, tmp_path / 'out')
+    report = json.loads((tmp_path / 'out.failure.json').read_text())
+    assert (report['chromosome'], report['statistic'], report['pair']) == ('7', 'xpehh', ['NA', 'C_D'])
+    assert report['input_shard'] == str(path)

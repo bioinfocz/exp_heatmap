@@ -1,7 +1,7 @@
 import click
-from exp_heatmap.vnext_cli import normalize_cmd, run_compute, scientific_options
+from exp_heatmap.vnext_cli import normalize_cmd, run_compute, run_normalize, scientific_options
 from exp_heatmap import __version__
-from exp_heatmap.logging import setup_logging, get_logger, get_log_file_path
+from exp_heatmap.logging import setup_logging, get_logger, _finalize_log_file
 
 CONTEXT_SETTINGS = dict(help_option_names=['-h', '--help'])
 RANK_SCORE_CHOICES = ['directional', '2-tailed', 'ascending', 'descending']
@@ -12,12 +12,6 @@ POPULATIONS_HELP = (
     'panel, so a compute directory missing whole populations fails instead of silently '
     'rendering a smaller heatmap. Omit to infer the panel from the compute-output filenames.'
 )
-
-
-def _finalize_log_file(logger):
-    log_file = get_log_file_path()
-    if log_file:
-        logger.info(f"Log file: {log_file}")
 
 
 def _parse_populations(populations):
@@ -113,8 +107,6 @@ def filter_vcf_cmd(input_vcf, output, chrom, start, end, no_log, verbose):
 @click.option('--verbose', is_flag=True, help='Show detailed debug output in console')
 @scientific_options
 def full_cmd(vcf_file, panel_file, output, start, end, test, chunked, title, cmap, interactive, rank_scores, populations, max_columns, column_aggregation, dpi, no_log, verbose, **options):
-    from exp_heatmap.normalize import normalize
-    import sys
     from exp_heatmap.interactive import plot_interactive
     from exp_heatmap.plot import plot
     from exp_heatmap.prepare import prepare
@@ -134,7 +126,7 @@ def full_cmd(vcf_file, panel_file, output, start, end, test, chunked, title, cma
     run_compute(zarr_dir, panel_file, compute_dir, test, chunked, dict(options))
     if not options["legacy"]:
         normalized_dir = f"{output}_normalized"
-        normalize(compute_dir, normalized_dir, command=list(sys.argv))
+        run_normalize(compute_dir, normalized_dir)
         compute_dir = normalized_dir
     
     # Plot

@@ -418,24 +418,83 @@ def test_recoverable_arithmetic_error_reports_the_pair_and_status(prepared, tmp_
     assert not list(tmp_path.glob('*.failure.json'))
 
 
-def test_full_records_a_normalization_crash_with_its_own_stage(prepared, tmp_path, monkeypatch):
+@pytest.mark.parametrize('error_type', [RuntimeError, OSError])
+def test_full_records_a_normalization_crash_with_its_own_stage(prepared, tmp_path, monkeypatch, error_type):
     from exp_heatmap import normalize as normalizer
 
     vcf, _, panel, pos, *_ = prepared
     monkeypatch.chdir(tmp_path)
 
     def bad_transform(*args):
-        raise RuntimeError('score transformation interrupted')
+        raise error_type('score transformation interrupted')
 
     monkeypatch.setattr(normalizer, '_transform', bad_transform)
     args = ['full', str(vcf), str(panel), '-o', 'workflow', '-t', 'hudson_fst', '--assembly', 'GRCh37',
             '--start', str(pos[0]), '--end', str(pos[-1])]
     result = CliRunner().invoke(cli, args)
-    assert result.exit_code != 0 and isinstance(result.exception, RuntimeError)
+    assert result.exit_code != 0
+    if error_type is OSError:
+        assert 'Error: score transformation interrupted' in result.output
+    else:
+        assert isinstance(result.exception, RuntimeError)
     assert (tmp_path / 'workflow_compute' / 'inventory.tsv').is_file()
     assert not (tmp_path / 'workflow_normalized').exists()
     report = json.loads((tmp_path / 'workflow_normalized.failure.json').read_text())
+    assert report['exception_type'] == error_type.__name__
     assert report['stage'] == 'normalize' and report['statistic'] == 'hudson_fst'
     assert report['pair'] == ['North_Han', 'West'] and report['chromosome'] == '2'
     assert Path(report['input_shard']).name == 'pair-0001.tsv'
     assert 'full' in Path(report['log_file']).name and 'bad_transform' in Path(report['log_file']).read_text()
+
+
+def test_legacy_panel_missing_a_required_column_is_an_input_error(prepared, tmp_path):
+    from exp_heatmap.compute import compute
+    from exp_heatmap.vnext_io import InputError
+
+    _, store, _, _, _, _, labels = prepared
+    panel = make_panel(tmp_path / 'legacy.panel', range(7), labels)
+    pd.read_csv(panel, sep='\t')[['sample', 'pop']].to_csv(panel, sep='\t', index=False)
+    with pytest.raises(InputError, match='super_pop'):
+        compute(store, panel, tmp_path / 'legacy', test='hudson_fst', assembly='GRCh37', legacy=True)
+    assert not list(tmp_path.glob('legacy*.failure.json'))
+
+
+def test_compute_reports_known_chromosome_if_counting_fails(prepared, tmp_path, monkeypatch):
+    from exp_heatmap import vnext_inputs
+    from exp_heatmap.compute import compute
+
+    _, store, panel, *_ = prepared
+    def interrupted(*args):
+        raise RuntimeError('counting failed')
+    monkeypatch.setattr(vnext_inputs, 'count_population', interrupted)
+    with pytest.raises(RuntimeError, match='counting failed'):
+        compute(store, panel, tmp_path / 'early', test='hudson_fst', assembly='GRCh37')
+    record = json.loads((tmp_path / 'early.failure.json').read_text())
+    assert record['chromosome'] == '2' and record['pair'] is None
+
+
+@pytest.mark.parametrize('malformation', ['unequal_lengths', 'non_ascii'])
+def test_invalid_coordinates_in_checksum_matched_archive_are_validation_errors(prepared, tmp_path, malformation):
+    from exp_heatmap.compute import compute
+    from exp_heatmap.normalize import normalize
+    from exp_heatmap.vnext_io import InputError
+
+    _, store, panel, *_ = prepared
+    raw = tmp_path / 'raw'
+    compute(store, panel, raw, test='hudson_fst', assembly='GRCh37')
+    sidecar = raw / 'pair-0001.json'
+    meta = json.loads(sidecar.read_text())
+    path = raw / meta['population_counts']['path']
+    with np.load(path, allow_pickle=False) as archive:
+        arrays = dict(archive)
+    if malformation == 'unequal_lengths':
+        arrays['REF'] = arrays['REF'][:-1]
+    else:
+        arrays['REF'] = arrays['REF'].astype('U1')
+        arrays['REF'][0] = 'Á'
+    np.savez_compressed(path, **arrays)
+    meta['population_counts']['sha256'] = checksum(path)
+    sidecar.write_text(json.dumps(meta))
+    with pytest.raises(InputError, match='population-counts.npz'):
+        normalize(raw, tmp_path / 'normalized')
+    assert not list(tmp_path.glob('normalized*.failure.json'))

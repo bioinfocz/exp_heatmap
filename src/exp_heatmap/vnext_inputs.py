@@ -68,7 +68,7 @@ class ChromosomeData:
         return result
 
 
-def read_chromosome(zarr_dir, panel_file):
+def read_chromosome(zarr_dir, panel_file, *, on_chromosome=None):
     with input_data(zarr_dir):
         group = zarr.open_group(str(zarr_dir), mode='r')
     required = ('samples', 'calldata/GT', 'variants/CHROM', 'variants/POS', 'variants/REF', 'variants/ALT')
@@ -84,6 +84,8 @@ def read_chromosome(zarr_dir, panel_file):
         raise InputError('Expected a nonempty chromosome in ascending one-based position order')
     chromosome = str(_strings(group['variants/CHROM'][0]))
     validate_label(chromosome, 'chromosome')
+    if on_chromosome is not None:
+        on_chromosome(chromosome)
     cols = panel.zarr_index.to_numpy()
     all_samples = np.array_equal(cols, np.arange(gt.shape[1]))
     by_pop = panel.groupby('pop', sort=True).indices

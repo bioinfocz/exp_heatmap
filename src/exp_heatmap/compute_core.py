@@ -7,6 +7,7 @@ import zarr
 
 from exp_heatmap import rank_tools, utils, xp_utils
 from exp_heatmap.logging import get_logger
+from exp_heatmap.vnext_io import input_data
 
 logger = get_logger(__name__)
 
@@ -46,7 +47,8 @@ def run(
     mask across all population pairs.
     """
     logger.debug(f"Loading panel file: {panel_file}")
-    panel = pd.read_csv(panel_file, sep="\t", usecols=["sample", "pop", "super_pop"])
+    with input_data(panel_file):
+        panel = pd.read_csv(panel_file, sep="\t", usecols=["sample", "pop", "super_pop"])
     pop_pairs = xp_utils.create_pop_pairs(panel)
 
     logger.debug(f"Loading zarr data: {zarr_dir}")

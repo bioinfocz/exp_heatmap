@@ -124,8 +124,7 @@ def compute_raw(zarr_dir, panel_file, output_dir, statistic='xpehh', *, assembly
         if (grid_rule in ('none', 'union_mac') and threshold != .05) or (grid_rule != 'union_mac' and mac != 2):
             raise InputError('Use --threshold for frequency grids and --mac for union_mac')
         stage = run.enter_context(output_directory(output_dir))
-        data = read_chromosome(zarr_dir, panel_file)
-        context['chromosome'] = data.chromosome
+        data = read_chromosome(zarr_dir, panel_file, on_chromosome=lambda chrom: context.update(chromosome=chrom))
         af = data.legacy_af() if grid_rule == 'legacy_alt_af' else None
         keep = select_grid(data.counts, grid_rule, threshold=threshold, mac=mac,
                            min_haplotypes=min_haplotypes, info_af=af).keep

@@ -44,6 +44,15 @@ def run_compute(zarr_dir, panel_file, output, test, chunked, options):
         raise click.ClickException(str(exc)) from exc
 
 
+def run_normalize(inputs, output, methods=()):
+    from .normalize import METHODS, normalize
+
+    try:
+        normalize(inputs, output, methods=methods or METHODS, command=list(sys.argv))
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
 @click.command(name='normalize', context_settings={'help_option_names': ['-h', '--help']})
 @click.argument('inputs', nargs=-1, required=True, type=click.Path(exists=True))
 @click.option('-o', '--out', required=True, type=click.Path(), help='New output directory.')
@@ -52,11 +61,8 @@ def run_compute(zarr_dir, panel_file, output, test, chunked, options):
 @click.option('--verbose', is_flag=True, help='Show debug messages on the console.')
 def normalize_cmd(inputs, out, method, no_log, verbose):
     """Normalize matching raw chromosome outputs against their combined background."""
-    from .logging import setup_logging
-    from .normalize import METHODS, normalize
+    from .logging import _finalize_log_file, setup_logging
 
-    setup_logging('normalize', log_to_file=not no_log, verbose=verbose)
-    try:
-        normalize(inputs, out, methods=method or METHODS, command=list(sys.argv))
-    except (ValueError, OSError) as exc:
-        raise click.ClickException(str(exc)) from exc
+    logger = setup_logging('normalize', log_to_file=not no_log, verbose=verbose)
+    run_normalize(inputs, out, method)
+    _finalize_log_file(logger)

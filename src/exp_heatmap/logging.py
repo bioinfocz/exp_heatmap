@@ -158,6 +158,12 @@ def get_log_file_path() -> Optional[str]:
     return _log_file_path
 
 
+def _finalize_log_file(logger):
+    log_file = get_log_file_path()
+    if log_file:
+        logger.info(f"Log file: {log_file}")
+
+
 def set_console_level(level: int) -> None:
     """
     Change the console logging level at runtime.
