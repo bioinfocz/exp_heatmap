@@ -1,0 +1,45 @@
+{
+  "code_commit": "b1521c432ac425cb097ab48365a74805cf3a8f73",
+  "finished_utc": "2026-12-09T14:02:41.020948+00:00",
+  "pair_statistic_rows": 8598539,
+  "passed": true,
+  "run_status_counts": {
+    "computation_failed": 0,
+    "infinite_score": 0,
+    "insufficient_haplotypes": 0,
+    "masked": 301930,
+    "monomorphic": 83104,
+    "nan_unattributed": 603,
+    "ok": 3621475,
+    "undefined_denominator": 4591427
+  },
+  "settings": "defaults of exp_heatmap.compute.compute; negative_fst=keep; XP pooled folded MAF >0.05; no frequency cutoff for FST or delta Tajima D",
+  "source": "1000 Genomes Phase 3 chr2, 99 CEU and 108 YRI on GRCh37",
+  "start_utc": "2026-12-09T13:58:50.920990+00:00",
+  "statistics": {
+    "delta_tajima_d": {
+      "grid_checksum": "4e3930c96fb08324d8a7e791431c481c3894e7301c42fc241257671167f30ee8",
+      "normalized_sha256": "d14c10fc5edb05a23997a1e5cfe82bc23678d095173b079a883fde24de146b25",
+      "raw_sha256": "d26fc215d43a79b818e61803204ff795c1fdc870dbf4aba9f7c22bc691207e52",
+      "scientific_config_hash": "d1c8de8d82f359a6de2206c9fcca860fef2e370b6a8cccd17a262fd41a3c5b2b"
+    },
+    "hudson_fst": {
+      "grid_checksum": "4e3930c96fb08324d8a7e791431c481c3894e7301c42fc241257671167f30ee8",
+      "normalized_sha256": "5f532396f53171394ad28383af86905cfbf3ebf523d50a353e76ee0e7ea29c03",
+      "raw_sha256": "d1a2e4e2c33f6dffc0eea9371224649a28bb59525fa47735d166b5286ffda179",
+      "scientific_config_hash": "eb1debf8f623efeba2be61f61957448b6c8b536d0bbb3ed204f43cc64cfb0e9c"
+    },
+    "xpehh": {
+      "grid_checksum": "b3ba886624d7e588ae39474e66b55bd8750442cc9011196e866803a1530ebe37",
+      "normalized_sha256": "3312c70906b2b786c3d566374c6db55d97c0f90219ffb885b1de31a85abc9e70",
+      "raw_sha256": "51d5db78d5a7882ae7ea30b3bfdcf5b8c52644e701cacbe2b83f139917e2b66d",
+      "scientific_config_hash": "1f89412eba4908e96c0c32c7dee7f2cde695ea2c108cd918bad0791f1e6eabfc"
+    },
+    "xpnsl": {
+      "grid_checksum": "b3ba886624d7e588ae39474e66b55bd8750442cc9011196e866803a1530ebe37",
+      "normalized_sha256": "c658512eaa6557097b0d3b855397b475a32f759f13ea88f52ef1712c9b78eab7",
+      "raw_sha256": "acad5ca458ff47dfc5df7d7a796b9f2eea638929de63d890ecf3216627acadcb",
+      "scientific_config_hash": "45b1e00beadbc81ce9b663fbc72bf2899c6aab18a81d296a81808a03fe65cc13"
+    }
+  }
+}

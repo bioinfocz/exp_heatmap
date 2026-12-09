@@ -1,0 +1,221 @@
+{
+  "environment": {
+    "distributions": {
+      "numpy": "2.2.6",
+      "pandas": "2.3.3",
+      "scikit-allel": "1.3.13",
+      "zarr": "2.18.7"
+    },
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "python": "3.12.0"
+  },
+  "execution": {
+    "commands": [
+      "python -v -m exp_heatmap.cli compute \"$PAIR_CACHE/chr2.zarr\" \"$PAIR_CACHE/CEU_YRI.panel.tsv\" -o \"$SCRATCH/xpehh\" -t xpehh --no-log",
+      "python -v -m exp_heatmap.cli compute \"$PAIR_CACHE/chr2.zarr\" \"$PAIR_CACHE/CEU_YRI.panel.tsv\" -o \"$SCRATCH/xpnsl\" -t xpnsl --no-log",
+      "python -v -m exp_heatmap.cli compute \"$PAIR_CACHE/chr2.zarr\" \"$PAIR_CACHE/CEU_YRI.panel.tsv\" -o \"$SCRATCH/hudson_fst\" -t hudson_fst --no-log",
+      "python -v -m exp_heatmap.cli compute \"$PAIR_CACHE/chr2.zarr\" \"$PAIR_CACHE/CEU_YRI.panel.tsv\" -o \"$SCRATCH/delta_tajima_d\" -t delta_tajima_d --no-log"
+    ],
+    "comparisons": "Fresh SHA-256 of every byte in each main and tag TSV, also checked against the previously captured tag receipt and Gate 2a input digest.",
+    "env": "PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=\"$SCRATCH/src\"",
+    "scratch_outputs": "Disposable local scratch for the archived source, import logs and generated main TSVs.",
+    "selection": "Original CLI defaults including source INFO/AF > 0.05, default XP parameters, 13-SNP delta-Tajima windows and tagged chromosome-specific ranks.",
+    "source": "git archive --format=tar --output \"$SCRATCH/main-source.tar\" \"$MAIN_COMMIT\" src",
+    "unpack": "tar -xf \"$SCRATCH/main-source.tar\" -C \"$SCRATCH\"",
+    "verified_imported_modules": {
+      "exp_heatmap.cli": {
+        "archived_path": "src/exp_heatmap/cli.py",
+        "git_blob_oid": "597ae7c4ec1457cd62682ee3040fac528d73aef0",
+        "sha256": "def4904bd0fb0232bb3a9f5984654e90a9229999d2d3a5971041625760361b8e"
+      },
+      "exp_heatmap.compute": {
+        "archived_path": "src/exp_heatmap/compute.py",
+        "git_blob_oid": "815af7688904cef8f852dce2bcc655c12656e56f",
+        "sha256": "9b4d8965c1559f7bc54787cd4be8949dac6d34d2f6960af0c2558c78ea1e0384"
+      },
+      "exp_heatmap.compute_core": {
+        "archived_path": "src/exp_heatmap/compute_core.py",
+        "git_blob_oid": "4ae489e60ba4f28fea8acdf3d0673d270368da53",
+        "sha256": "35bec9b4a17ae62fa5acd985cd446a0e0154bb7971099025a971506273388218"
+      },
+      "exp_heatmap.rank_tools": {
+        "archived_path": "src/exp_heatmap/rank_tools.py",
+        "git_blob_oid": "368ef7eed86ddb56544ad470614260f2a9e54aca",
+        "sha256": "ff9b4259099dd53d6b7ac8a28188023ddcc9989e2fc05f8835baa8897bf60103"
+      },
+      "exp_heatmap.xp_utils": {
+        "archived_path": "src/exp_heatmap/xp_utils.py",
+        "git_blob_oid": "d6638415567f3ff2d0b746e5f637a1e31e1eaee7",
+        "sha256": "901fc302808fd2343ece416de3979810b89a61e3d49ecaf94d87c544f0f8a9d3"
+      }
+    }
+  },
+  "inputs": {
+    "assembly": "GRCh37",
+    "chromosome": "2",
+    "diploids": [
+      99,
+      108
+    ],
+    "genotypes_shape": [
+      6786300,
+      207,
+      2
+    ],
+    "legacy_grid_checksum": "b859915e40a94f701b1385e4fc7622f2f97234b952a1508bccc9eced5ba7a013",
+    "legacy_grid_markers": 586958,
+    "ordered_pair_panel": "$PAIR_CACHE/CEU_YRI.panel.tsv",
+    "ordered_pair_panel_sha256": "b9ce441fe92a622b182aedb82dfe7a1ef6cf106482cd110a72a0f4f36465c524",
+    "ordered_populations": [
+      "CEU",
+      "YRI"
+    ],
+    "prepared_input": "$PAIR_CACHE/chr2.zarr",
+    "release_panel_sha256": "b4023dc6ee2d62ee89c8d4d347db4d348e65518d66d346574cdae7a4bbd76858",
+    "release_vcf": "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/release/20130502/ALL.chr2.phase3_shapeit2_mvncall_integrated_v5b.20130502.genotypes.vcf.gz",
+    "release_vcf_sha256": "537f740d03c872933310523d8b06e896ef166b70d546b2cfeab1ceee0bc566dd",
+    "sample_order_verified_against_zarr": true,
+    "tagged_input_audit": "validation/chr2/tag-v1.3.2/input-audit.json"
+  },
+  "main_commit": "e5828bf68e723ca558d4a62c841c9c7deeed9f53",
+  "passed": true,
+  "question": "Does the official PR-base main produce the same complete chromosome 2 pair TSVs, including its raw statistic and both stored ranks, as the fresh paper-tag run?",
+  "source_comparison": {
+    "changed_paths": [
+      {
+        "main_blob_git_oid": "d29bb09562e7ae2be6f5aa19fc5ee167dfe3cc1a",
+        "path": "src/exp_heatmap/plot.py",
+        "status": "modified",
+        "tag_blob_git_oid": "26ae3be10b304a0bdb2c8c02c320b973c5a34bc3"
+      }
+    ],
+    "diff_command": "git diff --no-ext-diff --no-color --full-index --binary $TAG_COMMIT $MAIN_COMMIT -- src",
+    "diff_sha256": "f66b82a2d9789292af9ea5916ce1ea46f058541a0748aa6a2c8100f01c7d3da2",
+    "main_src_tree_git_oid": "8daf73173b27314aee86ee249b010d0ff6e01e5f",
+    "source_files_per_tree": 14,
+    "tag_src_tree_git_oid": "e462b0b44e3a655ced33ce151779b353b241c3f6",
+    "unchanged_paths": [
+      "src/exp_heatmap/__init__.py",
+      "src/exp_heatmap/benchmark_utils.py",
+      "src/exp_heatmap/cli.py",
+      "src/exp_heatmap/compute.py",
+      "src/exp_heatmap/compute_core.py",
+      "src/exp_heatmap/ggvp.py",
+      "src/exp_heatmap/interactive.py",
+      "src/exp_heatmap/logging.py",
+      "src/exp_heatmap/prepare.py",
+      "src/exp_heatmap/rank_tools.py",
+      "src/exp_heatmap/utils.py",
+      "src/exp_heatmap/vcf_utils.py",
+      "src/exp_heatmap/xp_utils.py"
+    ]
+  },
+  "statistics": {
+    "delta_tajima_d": {
+      "bytes": 791455,
+      "header": [
+        "name",
+        "variant_pos",
+        "delta_tajima_d",
+        "-log10_p_value_ascending",
+        "-log10_p_value_descending"
+      ],
+      "main_tsv_sha256": "7c97b19e45bf0da2d3690dbe5c6a26754e1fab785c241cd37fdfa4cbb66d6e6a",
+      "passed": true,
+      "rows": 45150,
+      "tag_receipt": "validation/chr2/tag-v1.3.2/delta_tajima_d.json",
+      "tag_tsv_path": "validation/chr2/tag-v1.3.2/delta_tajima_d/CEU_YRI.tsv",
+      "tag_tsv_sha256": "7c97b19e45bf0da2d3690dbe5c6a26754e1fab785c241cd37fdfa4cbb66d6e6a",
+      "verified_main_archive_imports_in_cli_trace": [
+        "exp_heatmap.cli",
+        "exp_heatmap.compute",
+        "exp_heatmap.compute_core",
+        "exp_heatmap.rank_tools",
+        "exp_heatmap.xp_utils"
+      ],
+      "vnext_legacy_numeric_and_ranks_gate_passed": true
+    },
+    "hudson_fst": {
+      "bytes": 27181897,
+      "header": [
+        "name",
+        "variant_pos",
+        "hudson_fst",
+        "-log10_p_value_ascending",
+        "-log10_p_value_descending"
+      ],
+      "main_tsv_sha256": "1982a72de8092283eb77ef4654608e0ef6e694ce516fef2e5d92514a21203350",
+      "passed": true,
+      "rows": 586958,
+      "tag_receipt": "validation/chr2/tag-v1.3.2/hudson_fst.json",
+      "tag_tsv_path": "validation/chr2/tag-v1.3.2/hudson_fst/CEU_YRI.tsv",
+      "tag_tsv_sha256": "1982a72de8092283eb77ef4654608e0ef6e694ce516fef2e5d92514a21203350",
+      "verified_main_archive_imports_in_cli_trace": [
+        "exp_heatmap.cli",
+        "exp_heatmap.compute",
+        "exp_heatmap.compute_core",
+        "exp_heatmap.rank_tools",
+        "exp_heatmap.xp_utils"
+      ],
+      "vnext_legacy_numeric_and_ranks_gate_passed": true
+    },
+    "xpehh": {
+      "bytes": 26583313,
+      "header": [
+        "name",
+        "variant_pos",
+        "xpehh",
+        "-log10_p_value_ascending",
+        "-log10_p_value_descending"
+      ],
+      "main_tsv_sha256": "67cbf1bc5358c4f9fb9e2793fda751bb8986c373918198dd1afcebf1125358fb",
+      "passed": true,
+      "rows": 586958,
+      "tag_receipt": "validation/chr2/tag-v1.3.2/xpehh.json",
+      "tag_tsv_path": "validation/chr2/tag-v1.3.2/xpehh/CEU_YRI.tsv",
+      "tag_tsv_sha256": "67cbf1bc5358c4f9fb9e2793fda751bb8986c373918198dd1afcebf1125358fb",
+      "verified_main_archive_imports_in_cli_trace": [
+        "exp_heatmap.cli",
+        "exp_heatmap.compute",
+        "exp_heatmap.compute_core",
+        "exp_heatmap.rank_tools",
+        "exp_heatmap.xp_utils"
+      ],
+      "vnext_legacy_numeric_and_ranks_gate_passed": true
+    },
+    "xpnsl": {
+      "bytes": 26669355,
+      "header": [
+        "name",
+        "variant_pos",
+        "xpnsl",
+        "-log10_p_value_ascending",
+        "-log10_p_value_descending"
+      ],
+      "main_tsv_sha256": "1eafb085b1f294dc625a55dfb06fcd6b62801d5d873bb9eaa6e6bf1872892913",
+      "passed": true,
+      "rows": 586958,
+      "tag_receipt": "validation/chr2/tag-v1.3.2/xpnsl.json",
+      "tag_tsv_path": "validation/chr2/tag-v1.3.2/xpnsl/CEU_YRI.tsv",
+      "tag_tsv_sha256": "1eafb085b1f294dc625a55dfb06fcd6b62801d5d873bb9eaa6e6bf1872892913",
+      "verified_main_archive_imports_in_cli_trace": [
+        "exp_heatmap.cli",
+        "exp_heatmap.compute",
+        "exp_heatmap.compute_core",
+        "exp_heatmap.rank_tools",
+        "exp_heatmap.xp_utils"
+      ],
+      "vnext_legacy_numeric_and_ranks_gate_passed": true
+    }
+  },
+  "tag": "v1.3.2",
+  "tag_commit": "433c3c7c86aa8316042b2c2010a486d645a9a408",
+  "upstream": "https://github.com/bioinfocz/exp_heatmap.git",
+  "upstream_refs_observed": {
+    "refs/heads/main": "e5828bf68e723ca558d4a62c841c9c7deeed9f53",
+    "refs/tags/v1.3.2": "433c3c7c86aa8316042b2c2010a486d645a9a408"
+  },
+  "utc_finished": "2026-12-09T13:56:25.008912+00:00",
+  "utc_started": "2026-12-09T13:55:28.442851+00:00",
+  "vnext_legacy_field_comparison_receipt": "validation/chr2/gates/gate2a.json"
+}

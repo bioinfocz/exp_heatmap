@@ -1,0 +1,28 @@
+{
+  "population_draw": {
+    "CEU": 10,
+    "YRI": 108
+  },
+  "ceu_candidate_ids": "99 distinct CEU sample IDs in the source panel",
+  "seed": 42,
+  "seed_expression": "np.random.default_rng(42).choice(sorted(ceu_ids), size=10, replace=False)",
+  "seed_expression_sha256": "88ab909b39cce4f4c9809e2d8ee38bed238f5caf8e4d662daea13575f8c8e7c0",
+  "bit_generator": "PCG64",
+  "numpy": "2.2.6",
+  "ceu_ids_in_draw_order": [
+    "NA12874",
+    "NA12718",
+    "NA07051",
+    "NA12348",
+    "NA12045",
+    "NA12872",
+    "NA12546",
+    "NA07056",
+    "NA11843",
+    "NA12777"
+  ],
+  "output_order": "source Zarr sample order",
+  "input_pair_panel_sha256": "b9ce441fe92a622b182aedb82dfe7a1ef6cf106482cd110a72a0f4f36465c524",
+  "manifest_sha256": "ba492f99de58ba489e86131e7e3b7c8b2064d089893af80ee6a169c5a6f092fc",
+  "site_eligibility": "at least two called haplotypes for within-population comparisons"
+}
