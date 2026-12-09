@@ -5,6 +5,7 @@ import logging
 from typing import Mapping
 
 import allel
+from allel.stats.selection import compute_ihh_gaps
 import numpy as np
 
 
@@ -214,18 +215,28 @@ def _integration_options(positions, map_pos, is_accessible, min_ehh, gap_scale, 
         if (map_pos.shape != positions.shape or not np.isfinite(map_pos).all()
                 or np.any(map_pos[1:] < map_pos[:-1])):
             raise ValueError("genetic map positions must be finite, aligned and nondecreasing")
+        if np.any((positions[1:] == positions[:-1]) & (map_pos[1:] != map_pos[:-1])):
+            raise ValueError("co-located markers must have the same genetic map position")
     if is_accessible is not None:
         is_accessible = np.asarray(is_accessible)
         if is_accessible.ndim != 1 or is_accessible.dtype.kind != "b":
             raise ValueError("accessibility must be a chromosome-wide boolean base mask")
         if len(positions) and len(is_accessible) < positions[-1]:
             raise ValueError("accessibility mask does not cover the last variant")
-        if np.any(positions[1:] == positions[:-1]):
-            raise ValueError("accessibility scaling requires distinct physical positions")
         if len(positions) and len(is_accessible) == positions[-1]:
             # scikit-allel requires length > pos[-1]. Its gap slices use positions - 1.
             is_accessible = np.append(is_accessible, False)
-    return map_pos, is_accessible
+        if np.any(positions[1:] == positions[:-1]):
+            # scikit-allel scales the map distance by accessible_bp / physical_bp.
+            # For split records at one base this ratio is 0/0. Space each distinct
+            # position once and give its records zero intervening distance. Keep
+            # every haplotype row and apply max_gap to the original physical grid.
+            first = np.r_[True, positions[1:] != positions[:-1]]
+            gaps = compute_ihh_gaps(positions[first], map_pos[first] if map_pos is not None else None,
+                                    gap_scale=None, max_gap=None, is_accessible=is_accessible)
+            map_pos = np.r_[0.0, np.cumsum(gaps)][np.cumsum(first) - 1]
+            return map_pos, None, None
+    return map_pos, is_accessible, gap_scale
 
 
 def compute_pair(
@@ -272,7 +283,7 @@ def compute_pair(
     else:
         insufficient = (counts_a.an < min_copies) | (counts_b.an < min_copies)
     if statistic == "xpehh":
-        map_pos, is_accessible = _integration_options(
+        map_pos, is_accessible, gap_scale = _integration_options(
             positions, map_pos, is_accessible, min_ehh, gap_scale, max_gap
         )
 

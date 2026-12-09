@@ -130,7 +130,11 @@ def map_positions(path, chromosome, positions):
     if not {'CHROM', 'POS', 'cM'} <= set(table):
         raise ValueError('Genetic map requires a tab-separated CHROM, POS, cM header')
     rows = table[table.CHROM == chromosome]
-    bp = rows.POS.to_numpy(dtype=np.int64)
+    bp = pd.to_numeric(rows.POS, errors='raise').to_numpy()
+    if (not np.isfinite(bp).all() or (bp < 1).any() or (bp >= 2**63).any()
+            or not np.equal(bp, np.floor(bp)).all()):
+        raise ValueError(f'Genetic map POS must contain one-based integer coordinates for chromosome {chromosome}')
+    bp = bp.astype(np.int64)
     cm = rows.cM.to_numpy(dtype=float)
     if not len(bp) or (np.diff(bp) <= 0).any() or not np.isfinite(cm).all() or (np.diff(cm) < 0).any():
         raise ValueError(f'Invalid or missing genetic map for chromosome {chromosome}')

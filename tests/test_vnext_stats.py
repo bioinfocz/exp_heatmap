@@ -203,3 +203,49 @@ def test_configuration_errors_remain_distinct_from_an_arithmetic_failure(monkeyp
     result = stats.compute_pair("xpnsl", pos, c, c, haplotypes_a=h, haplotypes_b=h)
     assert np.all(result.status_code == stats.STATUS_CODES["computation_failed"])
     assert np.isnan(result.values).all()
+
+
+@pytest.mark.parametrize("with_genetic_map", [False, True])
+@pytest.mark.parametrize("include_edges", [False, True])
+def test_accessible_xpehh_keeps_distinct_records_at_one_physical_position(with_genetic_map, include_edges):
+    # The 1000 Genomes chr2 SNP input contains distinct alleles at the same POS.
+    pos = np.arange(2, 60, 2)
+    pos = np.insert(pos, [6, 14], [pos[6], pos[14]])
+    pos[pos >= 40] += 10  # One physical gap exceeds max_gap.
+    rng = np.random.default_rng(59)
+    a = rng.integers(0, 2, (len(pos), 12), dtype=np.int8)
+    b = rng.integers(0, 2, (len(pos), 10), dtype=np.int8)
+    ca, cb = stats.count_population(a), stats.count_population(b)
+    mask = np.arange(pos[-1]) % 5 != 0
+    map_pos = pos.astype(float) ** 1.4 / 100 if with_genetic_map else None
+    scale = pos if map_pos is None else map_pos
+    # Compute the accessible interval widths directly. Co-located records have
+    # distance zero and still participate independently in each haplotype scan.
+    widths = []
+    for i, (start, end) in enumerate(zip(pos[:-1], pos[1:])):
+        n_accessible = mask[start - 1:end - 1].sum()
+        width = 0 if start == end else (scale[i + 1] - scale[i]) * n_accessible / (end - start)
+        widths.append(width)
+    equivalent_map = np.r_[0.0, np.cumsum(widths)]
+    options = dict(include_edges=include_edges, min_ehh=0.12, max_gap=8, use_threads=False)
+    direct = allel.xpehh(a, b, pos, map_pos=equivalent_map, gap_scale=None, **options)
+    result = stats.compute_pair("xpehh", pos, ca, cb, haplotypes_a=a, haplotypes_b=b,
+                                map_pos=map_pos, is_accessible=mask, gap_scale=1, **options)
+    assert np.isfinite(direct).any() and np.isnan(direct).any()
+    np.testing.assert_allclose(result.values, direct, rtol=1e-12, atol=1e-14)
+    np.testing.assert_array_equal(result.status_code, np.where(np.isnan(direct), 7, 0))
+    all_bases = stats.compute_pair("xpehh", pos, ca, cb, haplotypes_a=a, haplotypes_b=b,
+                                   map_pos=map_pos, is_accessible=np.ones(pos[-1], dtype=bool),
+                                   gap_scale=1, **options)
+    unscaled = allel.xpehh(a, b, pos, map_pos=map_pos, gap_scale=None, **options)
+    np.testing.assert_allclose(all_bases.values, unscaled, rtol=1e-12, atol=1e-14)
+
+
+@pytest.mark.parametrize("bad_position", ["12.9", "0", "-1", "inf"])
+def test_genetic_map_rejects_nonintegral_or_nonpositive_base_coordinates(tmp_path, bad_position):
+    from exp_heatmap.vnext_inputs import map_positions
+
+    path = tmp_path / "map.tsv"
+    path.write_text(f"CHROM\tPOS\tcM\n2\t{bad_position}\t0.0\n2\t40\t1.0\n")
+    with pytest.raises(ValueError, match="one-based integer"):
+        map_positions(path, "2", np.array([14, 25]))
