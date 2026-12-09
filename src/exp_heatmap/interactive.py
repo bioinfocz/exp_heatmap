@@ -29,6 +29,31 @@ from exp_heatmap.logging import get_logger
 logger = get_logger(__name__)
 
 
+def _marker_axis(frame):
+    """Give each allele its own Plotly cell when genomic coordinates repeat."""
+    positions = frame.columns
+    if positions.is_unique:
+        return positions, "linear"
+    duplicate = positions.duplicated(keep=False)
+    alleles = frame.attrs.get("repeated_position_alleles", {})
+    seen = {}
+    labels = []
+    for pos, repeated in zip(positions, duplicate):
+        label = f"{pos:,}"
+        if repeated:
+            ordinal = seen.get(pos, 0)
+            known = alleles.get(pos, ())
+            suffix = known[ordinal] if ordinal < len(known) else str(ordinal + 1)
+            label = f"{label} [{suffix}]"
+            seen[pos] = ordinal + 1
+        labels.append(label)
+    return labels, "category"
+
+
+def _in_region(frame, start, end):
+    return frame.loc[:, (frame.columns >= start) & (frame.columns <= end)]
+
+
 def plot_interactive_heatmap(
     input_df: pd.DataFrame,
     start: int,
@@ -95,13 +120,9 @@ def plot_interactive_heatmap(
     plotly.graph_objects.Figure
         Interactive Plotly figure object. Also saves to HTML file.
     """
-    input_df = input_df.copy()
-    
-    # Filter to specified region
-    columns = [c for c in input_df.columns if start <= c <= end]
-    if not columns:
+    input_df = _in_region(input_df, start, end)
+    if input_df.shape[1] == 0:
         raise ValueError(f"No data found in range {start}-{end}")
-    input_df = input_df[columns]
     
     # Downsample if too many variants
     n_cols = len(input_df.columns)
@@ -138,14 +159,15 @@ def plot_interactive_heatmap(
     # Create the heatmap
     fig = go.Figure()
     
+    x, xtype = _marker_axis(input_df)
     fig.add_trace(go.Heatmap(
         z=input_df.values,
-        x=input_df.columns,
+        x=x,
         y=input_df.index,
         colorscale=colorscale,
         zmin=zmin,
         zmax=zmax,
-        hovertemplate='Position: %{x:,}<br>Population pair: %{y}<br>Score: %{z:.3f}<extra></extra>',
+        hovertemplate='Position: %{x}<br>Population pair: %{y}<br>Score: %{z:.3f}<extra></extra>',
         colorbar=dict(
             title=dict(text="-log10(rank score)", side="right"),
             thickness=15,
@@ -257,7 +279,7 @@ def plot_interactive_heatmap(
     # Add range slider for x-axis
     fig.update_xaxes(
         rangeslider=dict(visible=True, thickness=0.05),
-        type="linear"
+        type=xtype
     )
     
     # Save to HTML
@@ -398,15 +420,12 @@ def create_comparison_view(
         Interactive comparison figure.
     """
     # Extract regions
-    cols1 = [c for c in input_df.columns if region1[0] <= c <= region1[1]]
-    cols2 = [c for c in input_df.columns if region2[0] <= c <= region2[1]]
-    if not cols1:
+    df1 = _in_region(input_df, *region1)
+    df2 = _in_region(input_df, *region2)
+    if df1.shape[1] == 0:
         raise ValueError(f"No data found in region 1 ({region1[0]}-{region1[1]})")
-    if not cols2:
+    if df2.shape[1] == 0:
         raise ValueError(f"No data found in region 2 ({region2[0]}-{region2[1]})")
-    
-    df1 = input_df[cols1]
-    df2 = input_df[cols2]
 
     if max_columns is not None:
         df1, _ = downsample_heatmap_columns(df1, max_columns=max_columns, aggregation="max")
@@ -426,11 +445,15 @@ def create_comparison_view(
     zmin = kwargs.get('zmin', min(df1.min().min(), df2.min().min()))
     zmax = kwargs.get('zmax', max(df1.max().max(), df2.max().max()))
     
+    x1, type1 = _marker_axis(df1)
+    x2, type2 = _marker_axis(df2)
+    fig.update_xaxes(type=type1, row=1, col=1)
+    fig.update_xaxes(type=type2, row=1, col=2)
     # Add first heatmap
     fig.add_trace(
         go.Heatmap(
             z=df1.values,
-            x=df1.columns,
+            x=x1,
             y=df1.index,
             colorscale=colorscale,
             zmin=zmin,
@@ -444,7 +467,7 @@ def create_comparison_view(
     fig.add_trace(
         go.Heatmap(
             z=df2.values,
-            x=df2.columns,
+            x=x2,
             y=df2.index,
             colorscale=colorscale,
             zmin=zmin,
@@ -514,11 +537,9 @@ def create_population_focus_view(
         raise ValueError(f"No data found for population: {focus_population}")
 
     # Filter columns to region
-    cols = [c for c in filtered_df.columns if start <= c <= end]
-    if not cols:
+    filtered_df = _in_region(filtered_df, start, end)
+    if filtered_df.shape[1] == 0:
         raise ValueError(f"No data found in range {start}-{end}")
-    filtered_df = filtered_df[cols]
-    filtered_df.attrs.update(input_df.attrs)
     filtered_df.attrs["label_to_pair"] = {
         label: pair
         for label, pair, keep in zip(input_df.index, row_pairs, mask)
@@ -535,9 +556,10 @@ def create_population_focus_view(
     # Create heatmap
     fig = go.Figure()
     
+    x, xtype = _marker_axis(filtered_df)
     fig.add_trace(go.Heatmap(
         z=filtered_df.values,
-        x=filtered_df.columns,
+        x=x,
         y=filtered_df.index,
         colorscale=kwargs.get('colorscale', 'Blues'),
         colorbar=dict(title="-log10(rank score)")
@@ -561,7 +583,7 @@ def create_population_focus_view(
     )
     
     # Add range slider
-    fig.update_xaxes(rangeslider=dict(visible=True, thickness=0.05))
+    fig.update_xaxes(type=xtype, rangeslider=dict(visible=True, thickness=0.05))
     
     output_file = f"{output}.html"
     fig.write_html(output_file)

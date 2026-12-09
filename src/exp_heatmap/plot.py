@@ -520,6 +520,7 @@ def downsample_heatmap_columns(input_df, max_columns, aggregation="max"):
     downsampled_df = pd.DataFrame(downsampled_rows, index=representative_positions).T
     downsampled_df.columns = representative_positions
     downsampled_df.attrs.update(input_df.attrs)
+    downsampled_df.attrs.pop("repeated_position_alleles", None)
     return downsampled_df, True
 
 
@@ -572,84 +573,109 @@ def _legacy_name_matches_chrom(name_value, norm_requested):
     return bool(match and match.group(1) == norm_requested)
 
 
-def _extract_and_filter_chromosome(df, segment_file, sidecar, requested_chrom):
-    """
-    Enforce single-chromosome semantics on one pair TSV and optionally filter to ``requested_chrom``.
+def _check_rank_background(sidecar, chromosome, reference):
+    """Compare declared scientific identities across plotted pairs. Finite counts are pair-specific."""
+    record = sidecar["raw"]
+    if record.get("output_stage") not in (None, "normalized"):
+        return
+    background = record.get("ranking_background")
+    fields = {"scientific_config_hash": record.get("scientific_config_hash")}
+    if isinstance(background, dict):
+        grids = background.get("grid_checksums") or {}
+        chroms = background.get("chromosomes")
+        if not isinstance(grids, dict) or (chroms is not None and not isinstance(chroms, (list, tuple))):
+            raise ValueError(f"Invalid ranking background metadata in '{sidecar['path']}'.")
+        if chroms is not None or grids:
+            names = chroms if chroms is not None else grids
+            declared_chromosomes = frozenset(_normalize_chromosome_name(c) for c in names)
+            if grids and declared_chromosomes != {_normalize_chromosome_name(c) for c in grids}:
+                raise ValueError(f"Inconsistent ranking background chromosomes and grid checksums in '{sidecar['path']}'.")
+            fields["ranking background chromosomes"] = declared_chromosomes
+        for chrom, checksum in grids.items():
+            fields[f"ranking grid for {_normalize_chromosome_name(chrom)}"] = checksum
+    if chromosome is not None and record.get("grid_checksum") is not None:
+        key = f"ranking grid for {chromosome}"
+        if fields.get(key) is not None and fields[key] != record["grid_checksum"]:
+            raise ValueError(f"Displayed grid disagrees with {key} in '{sidecar['path']}'.")
+        fields[key] = record["grid_checksum"]
+    for field, value in fields.items():
+        if value is not None and reference.setdefault(field, value) != value:
+            raise ValueError(f"Conflicting {field} across normalized pair files at '{sidecar['path']}'.")
 
-    Returns ``(filtered_df, normalized_chrom, display_chrom)``. Returns an empty DataFrame
-    with ``normalized_chrom=None`` when ``requested_chrom`` is specified and absent from this file.
-    """
-    norm_requested = (
-        _normalize_chromosome_name(requested_chrom) if requested_chrom is not None else None
-    )
 
-    if "CHROM" in df.columns:
-        chrom_series = df["CHROM"]
-        if chrom_series.isna().any():
-            raise ValueError(
-                f"Input file '{segment_file}' contains missing values in the 'CHROM' column."
-            )
-        raw_chroms = chrom_series.astype(str).str.strip()
-        if (raw_chroms == "").any():
-            raise ValueError(
-                f"Input file '{segment_file}' contains blank values in the 'CHROM' column."
-            )
-        norm_series = raw_chroms.map(_normalize_chromosome_name)
-        unique_norm = list(dict.fromkeys(norm_series.tolist()))
+PLOT_READ_CHUNK = 65_536
 
-        if sidecar is not None and sidecar["chrom"] is not None and len(unique_norm) == 1:
-            sidecar_norm = _normalize_chromosome_name(sidecar["chrom"])
-            if sidecar_norm != unique_norm[0]:
-                raise ValueError(
-                    f"Chromosome mismatch between '{segment_file}' (CHROM='{raw_chroms.iloc[0]}') "
-                    f"and sidecar '{sidecar['path']}' ('{sidecar['chrom']}')."
-                )
 
-        if norm_requested is None:
-            if len(unique_norm) > 1:
-                display_list = ", ".join(dict.fromkeys(raw_chroms.tolist()))
-                raise ValueError(
-                    f"Input file '{segment_file}' contains multiple chromosomes ({display_list}). "
-                    f"A plot covers one chromosome; pass '--chrom' / chrom=... or use a "
-                    f"single-chromosome input."
-                )
-            display_chrom = raw_chroms.iloc[0] if not raw_chroms.empty else None
-            return df, (unique_norm[0] if unique_norm else None), display_chrom
+def _read_pair_region(path, sidecar, rank_mode, start, end, chrom):
+    """Scan only coordinates and score columns, retaining rows in the displayed interval."""
+    header = pd.read_csv(path, sep="\t", nrows=0).columns
+    if "variant_pos" not in header:
+        raise ValueError(f"Input file '{path}' is missing required 'variant_pos' column.")
+    if ("REF" in header) != ("ALT" in header):
+        raise ValueError(f"Input file '{path}' must supply REF and ALT together.")
+    # Swapping population IDs preserves Hudson FST. Positive outliers use the same upper tail.
+    if (rank_mode == "directional" and sidecar is not None
+            and sidecar["statistic"] == "hudson_fst" and sidecar["raw"].get("output_stage") == "normalized"):
+        rank_mode = "descending"
+    scores = _resolve_rank_score_columns(header, rank_mode, path)
+    marker_cols = ["variant_pos", *[c for c in ("REF", "ALT", "window_end") if c in header]]
+    value_cols = list(dict.fromkeys([*marker_cols, *scores]))
+    declared = sidecar["chrom"] if sidecar is not None else None
+    label_col = "CHROM" if "CHROM" in header else ("name" if "name" in header and declared is None else None)
+    requested = _normalize_chromosome_name(chrom) if chrom is not None else None
+    cols = value_cols + ([label_col] if label_col else [])
+    seen = {}
+    selected_labels = {}
+    min_pos = max_pos = None
+    slices = []
 
-        mask = norm_series == norm_requested
-        if not mask.any():
-            return df.iloc[0:0], None, None
-        filtered = df.loc[mask]
-        display_chrom = raw_chroms.loc[mask].iloc[0]
-        return filtered, norm_requested, display_chrom
+    for block in pd.read_csv(path, sep="\t", usecols=cols, chunksize=PLOT_READ_CHUNK,
+                             dtype={label_col: str} if label_col else None):
+        if label_col:
+            labels = block[label_col]
+            raw_labels = [str(x) for x in labels.dropna().unique()]
+            if label_col == "CHROM" and (labels.hasnans or any(not x.strip() for x in raw_labels)):
+                raise ValueError(f"Missing or blank CHROM in '{path}'.")
+            allowed = []
+            for raw in raw_labels:
+                label = raw.strip()
+                if not label:
+                    continue
+                norm = _normalize_chromosome_name(label)
+                seen[norm] = label
+                matches = (label_col == "name" and requested is not None
+                           and _legacy_name_matches_chrom(label, requested))
+                if requested is None or norm == requested or matches:
+                    selected_labels[requested or norm] = label
+                    allowed.append(raw)
+            if requested is None and len(seen) > 1:
+                raise ValueError(f"Input file '{path}' contains multiple chromosomes. Pass --chrom to select one.")
+            if requested is not None:
+                block = block.loc[labels.isin(allowed)]
+        elif declared is not None:
+            norm = _normalize_chromosome_name(declared)
+            if requested is not None and requested != norm:
+                continue
+            selected_labels[norm] = declared
 
-    if sidecar is not None and sidecar["chrom"] is not None:
-        sidecar_norm = _normalize_chromosome_name(sidecar["chrom"])
-        if norm_requested is not None and sidecar_norm != norm_requested:
-            return df.iloc[0:0], None, None
-        return df, sidecar_norm, sidecar["chrom"]
+        if block.empty:
+            continue
+        pos = block["variant_pos"]
+        low, high = int(pos.min()), int(pos.max())
+        min_pos = low if min_pos is None else min(min_pos, low)
+        max_pos = high if max_pos is None else max(max_pos, high)
+        mask = pos.between(start, end)
+        if mask.any():
+            slices.append(block.loc[mask, value_cols])
 
-    if "name" in df.columns:
-        raw_names = df["name"].dropna().astype(str).str.strip()
-        unique_names = list(dict.fromkeys(v for v in raw_names.tolist() if v))
-        if norm_requested is None:
-            if len(unique_names) > 1:
-                raise ValueError(
-                    f"Input file '{segment_file}' mixes multiple 'name' / chromosome labels "
-                    f"({', '.join(unique_names)}). A plot covers one chromosome."
-                )
-            if unique_names:
-                return df, _normalize_chromosome_name(unique_names[0]), unique_names[0]
-            return df, None, None
+    if label_col == "CHROM" and declared is not None and len(seen) == 1:
+        if _normalize_chromosome_name(declared) not in seen:
+            raise ValueError(f"Chromosome mismatch between '{path}' and sidecar '{sidecar['path']}'.")
+    selected = pd.concat(slices, ignore_index=True) if slices else pd.DataFrame(columns=value_cols)
+    norm, display = next(iter(selected_labels.items()), (None, None))
+    actual_range = None if min_pos is None else (min_pos, max_pos)
+    return selected, scores, norm, display, actual_range
 
-        mask = df["name"].astype(str).map(lambda v: _legacy_name_matches_chrom(v, norm_requested))
-        if not mask.any():
-            return df.iloc[0:0], None, None
-        filtered = df.loc[mask]
-        display_name = str(filtered["name"].iloc[0]).strip()
-        return filtered, norm_requested, display_name
-
-    return df, None, None
 
 
 def create_plot_input(
@@ -676,7 +702,8 @@ def create_plot_input(
         rank_scores (str): Determines which rank-score mode to use:
             - "ascending": Use ascending rank scores (lowest test values ranked first).
             - "descending": Use descending rank scores (highest test values ranked first).
-            - "directional" / legacy "2-tailed": For pop1_pop2, use descending; for pop2_pop1, use ascending.
+            - "directional" / legacy "2-tailed": Use descending for pop1_pop2 and ascending for pop2_pop1.
+              With normalized Hudson FST, swapping populations preserves the statistic and both rows use descending.
         chrom (str, optional): Target chromosome when an input directory or file spans multiple chromosomes.
 
     Returns:
@@ -685,40 +712,33 @@ def create_plot_input(
     rank_mode = normalize_rank_score_mode(rank_scores)
     all_tsv_files = sorted(glob.glob(os.path.join(input_dir, "*.tsv")))
 
+    panel_was_declared = populations != "1000Genomes"
+    declared_set = set(populations) if panel_was_declared else None
     discovered_records = []
-    unrecognized_non_inventory = []
-    for segment_file in all_tsv_files:
-        if _is_inventory_file(segment_file):
-            logger.debug(f"Skipping directory inventory table: {segment_file}")
+    for path in all_tsv_files:
+        if _is_inventory_file(path):
             continue
-        record = _discover_pair_record(segment_file)
+        record = _discover_pair_record(path)
         if record is None:
-            unrecognized_non_inventory.append(segment_file)
-            continue
-        discovered_records.append(record)
-
-    if not discovered_records and unrecognized_non_inventory:
-        for candidate in unrecognized_non_inventory:
-            try:
-                header_cols = pd.read_csv(candidate, sep="\t", nrows=0).columns
-            except Exception:
+            header = pd.read_csv(path, sep="\t", nrows=0).columns
+            if "variant_pos" not in header:
                 continue
-            if "variant_pos" in header_cols:
-                raise ValueError(
-                    f"Pair TSV '{candidate}' cannot be parsed unambiguously from its filename "
-                    f"(population IDs containing '_' require a '<stem>.json' sidecar with "
-                    f"'population_a' and 'population_b')."
-                )
+            stem = os.path.basename(path).split(".", 1)[0]
+            if declared_set is not None and not any(
+                stem.startswith(pop + "_") and stem[len(pop) + 1:] in declared_set for pop in declared_set
+            ):
+                continue
+            pair = _split_pair_label(stem, known_populations=declared_set)
+            record = {"path": path, "pair": pair, "sidecar": None}
+        discovered_records.append(record)
 
     if not discovered_records:
         raise ValueError(f"No compatible TSV files were found in '{input_dir}'.")
 
-    panel_was_declared = populations != "1000Genomes"
-    declared_set = set(populations) if panel_was_declared else None
-
     loaded_entries = []
     seen_chroms = {}
     seen_statistics = set()
+    rank_reference = {}
     merged_superpopulations = {}
     _first_file_range = None
 
@@ -734,18 +754,10 @@ def create_plot_input(
             )
             continue
 
-        segments = pd.read_csv(segment_file, sep="\t")
-        if "variant_pos" not in segments.columns:
-            raise ValueError(f"Input file '{segment_file}' is missing required 'variant_pos' column.")
-
-        score_col1, score_col2 = _resolve_rank_score_columns(
-            segments.columns, rank_mode, segment_file
+        sliced, (score_col1, score_col2), norm_chrom, display_chrom, file_range = _read_pair_region(
+            segment_file, sidecar, rank_mode, start, end, chrom
         )
-
-        segments, norm_chrom, display_chrom = _extract_and_filter_chromosome(
-            segments, segment_file, sidecar, requested_chrom=chrom
-        )
-        if chrom is not None and segments.empty:
+        if chrom is not None and file_range is None:
             continue
 
         if norm_chrom is not None:
@@ -759,6 +771,7 @@ def create_plot_input(
                 )
 
         if sidecar is not None:
+            _check_rank_background(sidecar, norm_chrom, rank_reference)
             if sidecar["statistic"] is not None:
                 seen_statistics.add(sidecar["statistic"])
                 if len(seen_statistics) > 1:
@@ -775,10 +788,8 @@ def create_plot_input(
                         )
                     merged_superpopulations[pop_id] = group_name
 
-        if not segments.empty and _first_file_range is None:
-            _first_file_range = (int(segments["variant_pos"].min()), int(segments["variant_pos"].max()))
-
-        sliced = segments[(segments["variant_pos"] >= start) & (segments["variant_pos"] <= end)]
+        if _first_file_range is None:
+            _first_file_range = file_range
         loaded_entries.append(
             {
                 "pair": (p1, p2),
@@ -829,12 +840,19 @@ def create_plot_input(
 
     # Validate variant position alignment across all loaded pair tables.
     variant_positions = loaded_entries[0]["df"]["variant_pos"].values
-    for i, entry in enumerate(loaded_entries):
-        entry_positions = entry["df"]["variant_pos"].values
-        if entry_positions.shape != variant_positions.shape:
-            raise ValueError(f"the shapes dont match in df {i}")
-        if not np.array_equal(entry_positions, variant_positions):
-            raise ValueError(f"the variant_positions dont match in df {i}")
+    identity_columns = ("REF", "ALT", "window_end")
+    identities = {}
+    for entry in loaded_entries:
+        segment = entry["df"]
+        if not np.array_equal(segment["variant_pos"].to_numpy(), variant_positions):
+            raise ValueError(f"Population pair tables have different ordered variant positions: {entry['path']}")
+        for column in identity_columns:
+            if column not in segment:
+                continue
+            values = segment[column].to_numpy()
+            if column in identities and not np.array_equal(identities[column], values):
+                raise ValueError(f"Population pair tables have different ordered {column} values: {entry['path']}")
+            identities[column] = values
 
     if len(variant_positions) == 0:
         if _first_file_range is None:
@@ -865,6 +883,13 @@ def create_plot_input(
     numeric_positions = pd.to_numeric(pd.Index(variant_positions))
     concat_df = pd.DataFrame(matrix, index=row_labels, columns=numeric_positions)
     concat_df.index.name = "pop_pairs"
+    repeated = np.flatnonzero(numeric_positions.duplicated(keep=False))
+    if repeated.size and {"REF", "ALT"} <= identities.keys():
+        marker_labels = {}
+        for j in repeated:
+            pos = int(numeric_positions[j])
+            marker_labels.setdefault(pos, []).append(f"{identities['REF'][j]}>{identities['ALT'][j]}")
+        concat_df.attrs["repeated_position_alleles"] = marker_labels
 
     # Get actual data range after filtering
     actual_start = int(concat_df.columns[0])
@@ -1006,10 +1031,9 @@ def summarize_by_superpopulation(
     grouped.index.name = "superpop_pairs"
     grouped.attrs["pair_separator"] = group_sep
     grouped.attrs["label_to_pair"] = dict(zip(group_labels, group_pairs))
-    if "statistic" in input_df.attrs:
-        grouped.attrs["statistic"] = input_df.attrs["statistic"]
-    if "chrom" in input_df.attrs:
-        grouped.attrs["chrom"] = input_df.attrs["chrom"]
+    for key in ("statistic", "chrom", "repeated_position_alleles"):
+        if key in input_df.attrs:
+            grouped.attrs[key] = input_df.attrs[key]
 
     return grouped
 
@@ -1044,9 +1068,9 @@ def extract_top_regions(input_df, n_top=100, window_size=10000, min_gap=5000):
         'n_variants' is retained as a duplicate of 'n_positions' for backwards
         compatibility.
     """
-    positions = input_df.columns.tolist()
+    positions = np.asarray(input_df.columns)
     position_scores = input_df.mean(axis=0)
-    sorted_positions = position_scores.sort_values(ascending=False)
+    sorted_positions = position_scores.dropna().sort_values(ascending=False)
 
     results = []
     used_windows = []
@@ -1056,11 +1080,6 @@ def extract_top_regions(input_df, n_top=100, window_size=10000, min_gap=5000):
         window_start = pos - window_size // 2
         window_end = pos + window_size // 2
 
-        # Get positions within window
-        window_positions = [p for p in positions if window_start <= p <= window_end]
-        if not window_positions:
-            continue
-
         # Skip if this region overlaps or sits too close to an already-selected region
         if any(
             not (window_end + min_gap < used_start or window_start > used_end + min_gap)
@@ -1069,7 +1088,8 @@ def extract_top_regions(input_df, n_top=100, window_size=10000, min_gap=5000):
             continue
 
         # Calculate statistics for this window (NaN-safe)
-        window_data = input_df[window_positions]
+        in_window = (positions >= window_start) & (positions <= window_end)
+        window_data = input_df.iloc[:, in_window]
         window_values = window_data.to_numpy(dtype=float)
         if np.isnan(window_values).all():
             continue
@@ -1080,7 +1100,7 @@ def extract_top_regions(input_df, n_top=100, window_size=10000, min_gap=5000):
         pair_means = window_data.mean(axis=1)
         top_pair = pair_means.idxmax()
 
-        n_positions = len(window_positions)
+        n_positions = window_data.shape[1]
         results.append({
             'start': window_start,
             'end': window_end,

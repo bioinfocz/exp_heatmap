@@ -3,11 +3,12 @@ import os
 
 import pandas as pd
 
-from exp_heatmap.plot import populations_1000genomes, resolve_population_configuration
+from exp_heatmap.plot import INVENTORY_FILENAME, populations_1000genomes, resolve_population_configuration
 
 
 def get_segment_files(input_dir):
-    return sorted(glob.glob(os.path.join(input_dir, "*.tsv")))
+    return sorted(path for path in glob.glob(os.path.join(input_dir, "*.tsv"))
+                  if os.path.basename(path) != INVENTORY_FILENAME)
 
 
 def read_variant_range(input_dir):

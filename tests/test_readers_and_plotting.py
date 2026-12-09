@@ -291,7 +291,10 @@ def test_wide_interactive_heatmap_downsamples_without_numpy_name_error(tmp_path)
     assert float(np.max(fig.data[0].z[0])) == float(n_cols - 1)
 
 
-def test_mixed_chromosome_ambiguity_detected_and_disambiguated_by_chrom(tmp_path):
+def test_mixed_chromosome_ambiguity_detected_and_disambiguated_by_chrom(tmp_path, monkeypatch):
+    from exp_heatmap import plot as plot_module
+
+    monkeypatch.setattr(plot_module, "PLOT_READ_CHUNK", 2)
     # 1. Mixed chromosomes within a single pair TSV.
     dir_within = tmp_path / "within"
     dir_within.mkdir()
@@ -699,3 +702,110 @@ def test_cli_reports_clean_errors_for_missing_superpops_and_mixed_chroms_and_sup
     )
     assert res_disambig.exit_code == 0, res_disambig.output
     assert (tmp_path / "chr2_only.png").exists()
+
+
+def test_repeated_coordinates_keep_each_allele_once_in_both_directions(tmp_path, monkeypatch):
+    from exp_heatmap import plot as plot_module
+    from exp_heatmap.interactive import create_comparison_view
+    from exp_heatmap.benchmark_utils import read_variant_range
+
+    monkeypatch.setattr(plot_module, "PLOT_READ_CHUNK", 2)
+    tsv, _ = _write_vnext_pair(tmp_path, "pair0001", "A_B", "B", positions=(90, 100, 100, 110),
+                               desc_scores=[0, 0, 9, 3], asc_scores=[0, 6, 0, 0])
+    data = pd.read_csv(tsv, sep="\t")
+    data["REF"], data["ALT"] = "G", ["A", "A", "C", "T"]
+    data.to_csv(tsv, sep="\t", index=False)
+    _write_inventory(tmp_path)
+    assert read_variant_range(str(tmp_path)) == (90, 110)
+    frame = create_plot_input(str(tmp_path), start=100, end=110)
+    assert list(frame.columns) == [100, 100, 110]
+    np.testing.assert_equal(frame.to_numpy(), [[0, 9, 3], [6, 0, 0]])
+    summary = extract_top_regions(frame, n_top=1, window_size=40).iloc[0]
+    assert summary["n_positions"] == 3
+    assert summary["mean_score"] == pytest.approx(3.0)
+
+    common = dict(start=100, end=110, output=str(tmp_path / "heat"))
+    figures = [
+        plot_interactive_heatmap(frame, populations=("A_B", "B"), **common),
+        create_population_focus_view(frame, focus_population="B", **common),
+        create_comparison_view(frame, (100, 110), (100, 110), output=str(tmp_path / "comparison")),
+    ]
+    for fig in figures:
+        for trace in fig.data:
+            assert list(trace.x) == ["100 [G>A]", "100 [G>C]", "110"]
+            np.testing.assert_equal(trace.z, frame.to_numpy())
+
+    # Positions match, but the second file puts the two alternate alleles in reverse order.
+    other, _ = _write_vnext_pair(tmp_path, "pair0002", "A_B", "C", positions=(90, 100, 100, 110))
+    mismatched = pd.read_csv(other, sep="\t")
+    mismatched["REF"], mismatched["ALT"] = "G", ["A", "C", "A", "T"]
+    mismatched.to_csv(other, sep="\t", index=False)
+    with pytest.raises(ValueError, match="different ordered ALT"):
+        create_plot_input(str(tmp_path), start=100, end=110)
+
+
+def test_legacy_embedded_underscores_require_an_unambiguous_identity(tmp_path):
+    _write_legacy_pair(tmp_path, "A_B", "C")
+    _write_legacy_pair(tmp_path, "Other_A", "Other_B")
+    named = create_plot_input(str(tmp_path), 100, 200, populations=("A_B", "C"))
+    assert resolve_row_pairs(named) == [("A_B", "C"), ("C", "A_B")]
+    _write_legacy_pair(tmp_path, "A", "C")
+    with pytest.raises(ValueError, match="unambiguously"):
+        create_plot_input(str(tmp_path), 100, 200)
+    with pytest.raises(ValueError, match="Ambiguous"):
+        create_plot_input(str(tmp_path), 100, 200, populations=("A", "B_C", "A_B", "C"))
+
+
+def test_corrected_hudson_fst_is_symmetric_and_legacy_display_is_reproducible(tmp_path):
+    _, sidecar = _write_vnext_pair(tmp_path, "pair0001", "CEU", "YRI", statistic="hudson_fst",
+                                   positions=[100, 200], asc_scores=[2, 0], desc_scores=[0, 2])
+    meta = json.loads(sidecar.read_text())
+    for stage, expected_reverse in [("normalized", [0, 2]), ("legacy_compatibility", [2, 0])]:
+        sidecar.write_text(json.dumps(dict(meta, output_stage=stage)))
+        for mode, expected in [("directional", [[0, 2], expected_reverse]),
+                               ("ascending", [[2, 0], [2, 0]]), ("descending", [[0, 2], [0, 2]])]:
+            view = create_plot_input(str(tmp_path), 100, 200, rank_scores=mode)
+            np.testing.assert_equal(view.to_numpy(), expected)
+
+
+def test_plotted_pairs_share_declared_configuration_and_background_but_can_have_different_counts(tmp_path):
+    import copy
+
+    sources = []
+    for stem, comparator, eligible in (("p1", "B", 8), ("p2", "C", 11)):
+        _, path = _write_vnext_pair(tmp_path, stem, "A", comparator, statistic="xpehh")
+        meta = json.loads(path.read_text())
+        meta.update(output_stage="normalized", scientific_config_hash="config", chromosome="2",
+                    grid_checksum="grid2", ranking_denominator=eligible,
+                    ranking_background={"chromosomes": ["1", "2"], "grid_checksums": {"1": "grid1", "2": "grid2"},
+                                        "eligible_per_chromosome": {"1": 3, "2": eligible-3},
+                                        "total_eligible": eligible})
+        path.write_text(json.dumps(meta))
+        sources.append((path, meta))
+    path, original = sources[-1]
+    # The ranking background is a set. Per-pair eligibility and ordering of chromosomes may differ.
+    original["ranking_background"]["chromosomes"].reverse()
+    path.write_text(json.dumps(original))
+    assert create_plot_input(str(tmp_path), 100, 200).shape == (4, 2)
+
+    for change, error in (("config", "scientific_config_hash"), ("chrset", "background chromosomes"),
+                          ("grid1", "ranking grid for 1"), ("grid2", "ranking grid for 2")):
+        changed = copy.deepcopy(original)
+        if change == "config":
+            changed["scientific_config_hash"] = "other"
+        elif change == "chrset":
+            changed["ranking_background"]["chromosomes"].append("3")
+            changed["ranking_background"]["grid_checksums"]["3"] = "grid3"
+        else:
+            chrom = change[-1]
+            changed["ranking_background"]["grid_checksums"][chrom] = "different"
+            if chrom == "2":
+                changed["grid_checksum"] = "different"
+        path.write_text(json.dumps(changed))
+        with pytest.raises(ValueError, match=error):
+            create_plot_input(str(tmp_path), 100, 200, chrom="2")
+
+    for field in ("scientific_config_hash", "grid_checksum", "ranking_background"):
+        original.pop(field)
+    path.write_text(json.dumps(original))
+    assert create_plot_input(str(tmp_path), 100, 200).shape == (4, 2)
