@@ -34,14 +34,29 @@ exp_heatmap plot normalized/chr2 -s 135900000 -e 136100000 -o region
 
 This example declares a two-chromosome background. Supply all intended autosomes for genome-wide ranks. A single-chromosome `normalize` writes the plot-ready files directly under its output. `full` runs the stages on one input chromosome with that chromosome as its background. A new or empty directory is required for each prepare, compute and normalize output. Supply `--assembly` at prepare time to carry the genome build into subsequent computations. With Docker Desktop on macOS, use internal APFS or a Docker volume for the temporary Zarr.
 
+Python callers can import `compute` from `exp_heatmap.compute` and `normalize` from `exp_heatmap.normalize`. For example, `compute("chr2.zarr", "panel.tsv", "raw/chr2", test="xpehh", assembly="GRCh37")` writes the same raw schema as the CLI. Supply `metadata` in Python or `--provenance` on the CLI for the cohort release, QC policy and research question. These fields require knowledge of the study.
+
 - **Inputs and grids.** Corrected computation matches samples by ID and computes folded MAF/MAC from the manifest individuals. `uniform_maf` applies pooled MAF `>` the threshold, `union_maf` applies the same test in any eligible population, and `union_mac` requires local MAC `>=` the requested count. Each selected grid reaches the statistic itself. `legacy_alt_af` uses `INFO/AF` when available. The cutoff and `--min-haplotypes` are per invocation. Both XP statistics default to pooled folded MAF `>0.05` for illustration. Corrected ΔTajima’s D uses all biallelic input SNPs and records complete nonoverlapping window spans. Hudson FST defaults to that same unfiltered grid and keeps negative estimates. The authors select the scientific settings for each cohort. [Decisions for Step 3](docs/step2-decisions.md)
 - **XP-EHH settings.** `--map-pos` reads a tab-separated `CHROM`, `POS`, `cM` map and interpolates between bracketing positions. `--is-accessible` reads accessible intervals in BED coordinates (zero-based, half-open). Declare `--min-ehh`, `--gap-scale`, `--max-gap` and `--include-edges` as appropriate. When pooling chromosomes, pass the same chromosome-labelled map and BED files to each shard so their content checksums agree. For an accessibility mask, the backend uses accessible bases for gap scaling and still applies the physical maximum gap. Phasing comes from the source VCF. A prepared Zarr GT array contains allele slots and cannot establish the phase of a heterozygote from those slots alone.
 - **Saved outputs.** `pair-0001.tsv` and adjacent JSON hold the statistic and the identities of both populations. `status_code` is a numeric uint8 code whose legend and counts are in the sidecar. `population-counts.npz` stores per-site ALT `AC`, called `AN` and `usable_haps` with explicit site and population axes. For phased calls, usable haplotypes count called copies at the focal site. `inventory.tsv` is generated from the sidecars. The site checksum covers the assembly and ordered `CHROM`, `POS`, `REF`, `ALT` tuples. The provenance JSON can supply `dataset`, `dataset_release`, `individual_manifest_version`, `qc_policy`, `relatedness_policy`, `population_label_source`, `input_checksums`, `question`, and a `seed` with its exact `seed_expression`. The software records source and selected-input digests plus runtime settings. [Example provenance and commands](scripts/validation/step2_run.py)
 - **Normalization.** `empirical_rank_score` gives `−log10(rank/n)` in each tail using minimum competition ranks. `genome_wide_zscore` uses the background mean and population standard deviation (`ddof=0`). Only finite, status-OK observations contribute. Ties share the smaller rank. A constant background has undefined z-scores. Files retain the raw statistic, full-precision scores, declared chromosomes and denominator. Repeat `--method` to select transforms. Corrected Hudson FST uses the high tail in both directions in the default heatmap because the statistic is symmetric. The explicit `ascending` and `descending` views select the named tail. Legacy `-log10_p_value_*` tables remain readable. `compute --legacy` uses v1.3.2’s filter, normalization, rounding and missing-value behavior on the original sample-ordered panel with its `super_pop` column and writes those results with explicit names and provenance. [Numerical validation](docs/validation/step2-gates.md)
 
+The authoritative parameters for each file are in its adjacent JSON. The top-level `inventory.tsv` links to those files and gives the eight run-wide status counts in `run_status_counts`. Read that field once. Each listed pair/statistic/site or window contributes one observation, and every inventory row displays the same total.
+
+To inspect the ten highest XP-EHH hits on chromosome 2 with z-scores from the full supplied background, open that chromosome's normalized file for the pair of interest. The example uses the descending tail and keeps ties for tenth place. The same file has the ascending tail for evidence in the other direction.
+
+```python
+import pandas as pd
+
+scores = pd.read_csv("normalized/chr2/pair-0001.tsv", sep="\t", float_precision="round_trip")
+tail = "-log10_rank_score_descending"
+hits = scores.loc[scores["status_code"].eq(0)].nlargest(10, tail, keep="all")
+print(hits[["CHROM", "variant_pos", "REF", "ALT", "xpehh", tail, "genome_wide_zscore"]])
+```
+
 ### Published v1.3.2 guide
 
-The installation, examples, figures and benchmark descriptions below document the published workflow. For vNext data generation and normalization, use the commands above.
+Use the `v1.3.2` checkout for the historical commands, examples and manuscript benchmark scripts below. Use the commands above and the [Step 2 benchmark](docs/validation/step2-benchmark.md) for vNext.
 
 ## Features
 

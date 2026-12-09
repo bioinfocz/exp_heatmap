@@ -88,6 +88,23 @@ def prepared(tmp_path):
     return vcf, store, panel, pos, g, info, labels
 
 
+def test_python_compute_uses_the_same_raw_files_as_the_cli(prepared, tmp_path):
+    from exp_heatmap.compute import compute
+
+    _, store, panel, *_ = prepared
+    py_dir, cli_dir = tmp_path / "python", tmp_path / "cli"
+    compute(store, panel, py_dir, test="hudson_fst", assembly="GRCh37", negative_fst="clip")
+    invoke("compute", store, panel, "-t", "hudson_fst", "--assembly", "GRCh37",
+           "--negative-fst", "clip", "-o", cli_dir, "--no-log")
+    py_table, py_record = pair_output(py_dir)
+    cli_table, cli_record = pair_output(cli_dir)
+    pd.testing.assert_frame_equal(py_table, cli_table)
+    assert py_record["output_stage"] == cli_record["output_stage"] == "raw"
+    assert py_record["status_counts"] == cli_record["status_counts"]
+    assert py_record["settings"] == cli_record["settings"]
+    assert not any("rank_score" in name for name in py_table)
+
+
 def test_cli_filtered_xpehh_normalizes_and_plots_with_verified_provenance(prepared, tmp_path):
     vcf, store, panel, pos, g, _, _ = prepared
     h1 = g[:, [0, 2, 6], :].reshape(len(pos), -1)
