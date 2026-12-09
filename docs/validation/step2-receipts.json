@@ -1,0 +1,468 @@
+{
+  "corrected_statistics_and_repeat": {
+    "delta_tajima_d": {
+      "assembly": "GRCh37",
+      "chromosome": "2",
+      "corrected_direct_and_normalization": {
+        "grid_checksum": "4e3930c96fb08324d8a7e791431c481c3894e7301c42fc241257671167f30ee8",
+        "grid_rule": "none",
+        "markers": 6786300,
+        "max_abs_errors": {
+          "-log10_rank_score_ascending": 0.0,
+          "-log10_rank_score_descending": 0.0,
+          "delta_tajima_d": 0.0,
+          "genome_wide_zscore": 1.7763568394002505e-15
+        },
+        "negative_finite_values": 64740,
+        "normalized_tsv_sha256": "d14c10fc5edb05a23997a1e5cfe82bc23678d095173b079a883fde24de146b25",
+        "passed": true,
+        "rank_and_z_scope": "one chromosome (2)",
+        "ranking_denominator": 136989,
+        "raw_tsv_sha256": "d26fc215d43a79b818e61803204ff795c1fdc870dbf4aba9f7c22bc691207e52",
+        "rows": 522023,
+        "status_counts": {
+          "computation_failed": 0,
+          "infinite_score": 0,
+          "insufficient_haplotypes": 0,
+          "masked": 301930,
+          "monomorphic": 83104,
+          "nan_unattributed": 0,
+          "ok": 136989,
+          "undefined_denominator": 0
+        }
+      },
+      "pair": [
+        "CEU",
+        "YRI"
+      ],
+      "panel_sha256": "b9ce441fe92a622b182aedb82dfe7a1ef6cf106482cd110a72a0f4f36465c524",
+      "passed": true,
+      "repeat": {
+        "count_archive_bytes_equal": true,
+        "count_arrays_equal": true,
+        "normalized_tsv_sha256": "d14c10fc5edb05a23997a1e5cfe82bc23678d095173b079a883fde24de146b25",
+        "passed": true,
+        "raw_tsv_sha256": "d26fc215d43a79b818e61803204ff795c1fdc870dbf4aba9f7c22bc691207e52",
+        "scientific_hashes_equal_across_directories": true
+      },
+      "software": {
+        "numpy": "2.2.6",
+        "pandas": "2.3.3",
+        "scikit_allel": "1.3.13"
+      },
+      "statistic": "delta_tajima_d"
+    },
+    "hudson_fst": {
+      "assembly": "GRCh37",
+      "chromosome": "2",
+      "corrected_direct_and_normalization": {
+        "grid_checksum": "4e3930c96fb08324d8a7e791431c481c3894e7301c42fc241257671167f30ee8",
+        "grid_rule": "none",
+        "markers": 6786300,
+        "max_abs_errors": {
+          "-log10_rank_score_ascending": 0.0,
+          "-log10_rank_score_descending": 0.0,
+          "genome_wide_zscore": 1.7763568394002505e-15,
+          "hudson_fst": 0.0
+        },
+        "negative_finite_values": 92040,
+        "normalized_tsv_sha256": "5f532396f53171394ad28383af86905cfbf3ebf523d50a353e76ee0e7ea29c03",
+        "passed": true,
+        "rank_and_z_scope": "one chromosome (2)",
+        "ranking_denominator": 2194873,
+        "raw_tsv_sha256": "d1a2e4e2c33f6dffc0eea9371224649a28bb59525fa47735d166b5286ffda179",
+        "rows": 6786300,
+        "status_counts": {
+          "computation_failed": 0,
+          "infinite_score": 0,
+          "insufficient_haplotypes": 0,
+          "masked": 0,
+          "monomorphic": 0,
+          "nan_unattributed": 0,
+          "ok": 2194873,
+          "undefined_denominator": 4591427
+        }
+      },
+      "pair": [
+        "CEU",
+        "YRI"
+      ],
+      "panel_sha256": "b9ce441fe92a622b182aedb82dfe7a1ef6cf106482cd110a72a0f4f36465c524",
+      "passed": true,
+      "repeat": {
+        "count_archive_bytes_equal": true,
+        "count_arrays_equal": true,
+        "normalized_tsv_sha256": "5f532396f53171394ad28383af86905cfbf3ebf523d50a353e76ee0e7ea29c03",
+        "passed": true,
+        "raw_tsv_sha256": "d1a2e4e2c33f6dffc0eea9371224649a28bb59525fa47735d166b5286ffda179",
+        "scientific_hashes_equal_across_directories": true
+      },
+      "software": {
+        "numpy": "2.2.6",
+        "pandas": "2.3.3",
+        "scikit_allel": "1.3.13"
+      },
+      "statistic": "hudson_fst"
+    },
+    "xpehh": {
+      "assembly": "GRCh37",
+      "chromosome": "2",
+      "corrected_direct_and_normalization": {
+        "grid_checksum": "b3ba886624d7e588ae39474e66b55bd8750442cc9011196e866803a1530ebe37",
+        "grid_rule": "uniform_maf",
+        "markers": 645108,
+        "max_abs_errors": {
+          "-log10_rank_score_ascending": 0.0,
+          "-log10_rank_score_descending": 0.0,
+          "genome_wide_zscore": 8.881784197001252e-16,
+          "xpehh": 0.0
+        },
+        "negative_finite_values": 11392,
+        "normalized_tsv_sha256": "3312c70906b2b786c3d566374c6db55d97c0f90219ffb885b1de31a85abc9e70",
+        "passed": true,
+        "rank_and_z_scope": "one chromosome (2)",
+        "ranking_denominator": 644505,
+        "raw_tsv_sha256": "51d5db78d5a7882ae7ea30b3bfdcf5b8c52644e701cacbe2b83f139917e2b66d",
+        "rows": 645108,
+        "status_counts": {
+          "computation_failed": 0,
+          "infinite_score": 0,
+          "insufficient_haplotypes": 0,
+          "masked": 0,
+          "monomorphic": 0,
+          "nan_unattributed": 603,
+          "ok": 644505,
+          "undefined_denominator": 0
+        }
+      },
+      "pair": [
+        "CEU",
+        "YRI"
+      ],
+      "panel_sha256": "b9ce441fe92a622b182aedb82dfe7a1ef6cf106482cd110a72a0f4f36465c524",
+      "passed": true,
+      "repeat": {
+        "count_archive_bytes_equal": true,
+        "count_arrays_equal": true,
+        "normalized_tsv_sha256": "3312c70906b2b786c3d566374c6db55d97c0f90219ffb885b1de31a85abc9e70",
+        "passed": true,
+        "raw_tsv_sha256": "51d5db78d5a7882ae7ea30b3bfdcf5b8c52644e701cacbe2b83f139917e2b66d",
+        "scientific_hashes_equal_across_directories": true
+      },
+      "software": {
+        "numpy": "2.2.6",
+        "pandas": "2.3.3",
+        "scikit_allel": "1.3.13"
+      },
+      "statistic": "xpehh"
+    },
+    "xpnsl": {
+      "assembly": "GRCh37",
+      "chromosome": "2",
+      "corrected_direct_and_normalization": {
+        "grid_checksum": "b3ba886624d7e588ae39474e66b55bd8750442cc9011196e866803a1530ebe37",
+        "grid_rule": "uniform_maf",
+        "markers": 645108,
+        "max_abs_errors": {
+          "-log10_rank_score_ascending": 0.0,
+          "-log10_rank_score_descending": 0.0,
+          "genome_wide_zscore": 8.881784197001252e-16,
+          "xpnsl": 0.0
+        },
+        "negative_finite_values": 11383,
+        "normalized_tsv_sha256": "c658512eaa6557097b0d3b855397b475a32f759f13ea88f52ef1712c9b78eab7",
+        "passed": true,
+        "rank_and_z_scope": "one chromosome (2)",
+        "ranking_denominator": 645108,
+        "raw_tsv_sha256": "acad5ca458ff47dfc5df7d7a796b9f2eea638929de63d890ecf3216627acadcb",
+        "rows": 645108,
+        "status_counts": {
+          "computation_failed": 0,
+          "infinite_score": 0,
+          "insufficient_haplotypes": 0,
+          "masked": 0,
+          "monomorphic": 0,
+          "nan_unattributed": 0,
+          "ok": 645108,
+          "undefined_denominator": 0
+        }
+      },
+      "pair": [
+        "CEU",
+        "YRI"
+      ],
+      "panel_sha256": "b9ce441fe92a622b182aedb82dfe7a1ef6cf106482cd110a72a0f4f36465c524",
+      "passed": true,
+      "repeat": {
+        "count_archive_bytes_equal": true,
+        "count_arrays_equal": true,
+        "normalized_tsv_sha256": "c658512eaa6557097b0d3b855397b475a32f759f13ea88f52ef1712c9b78eab7",
+        "passed": true,
+        "raw_tsv_sha256": "acad5ca458ff47dfc5df7d7a796b9f2eea638929de63d890ecf3216627acadcb",
+        "scientific_hashes_equal_across_directories": true
+      },
+      "software": {
+        "numpy": "2.2.6",
+        "pandas": "2.3.3",
+        "scikit_allel": "1.3.13"
+      },
+      "statistic": "xpnsl"
+    }
+  },
+  "docker_smoke": {
+    "eligible": 339,
+    "grid_checksum": "2203d930c2bb73442361d584ad28138db8eaeffe0d7dd00c31cbbf0b0aceeb03",
+    "include_edges": true,
+    "input": "Phase 3 CEU/YRI chr2:135900000-136100000",
+    "markers": 339,
+    "platform": "Linux arm64 via Docker Desktop on Apple M4 Pro",
+    "png_pixels": [
+      644,
+      255
+    ],
+    "png_sha256": "66fa4f2f614575b9a215e00e4e1a180973a41339e0c4ead724712a05bb69595d",
+    "python": "3.11.15",
+    "scikit_allel": "1.3.13",
+    "temporary_zarr": "APFS host bind mount"
+  },
+  "gate_2a": {
+    "passed": true,
+    "statistics": {
+      "delta_tajima_d": {
+        "both_stored_rank_columns_exact": true,
+        "compatibility_tsv_sha256": "e58207f0c1e771d893681c63bfcb2f4daffabe896fe6d72cce765cace97e3d3f",
+        "finite": 0,
+        "grid_checksum": "b859915e40a94f701b1385e4fc7622f2f97234b952a1508bccc9eced5ba7a013",
+        "historical_tsv_sha256": "7c97b19e45bf0da2d3690dbe5c6a26754e1fab785c241cd37fdfa4cbb66d6e6a",
+        "max_abs_raw_difference": 0.0,
+        "nan": 45150,
+        "neginf": 0,
+        "passed": true,
+        "posinf": 0,
+        "rows": 45150
+      },
+      "hudson_fst": {
+        "both_stored_rank_columns_exact": true,
+        "compatibility_tsv_sha256": "18493f616135b8d336e32bb2274cb34438b8fab25037e358e0932e2158ba17f5",
+        "finite": 582335,
+        "grid_checksum": "b859915e40a94f701b1385e4fc7622f2f97234b952a1508bccc9eced5ba7a013",
+        "historical_tsv_sha256": "1982a72de8092283eb77ef4654608e0ef6e694ce516fef2e5d92514a21203350",
+        "max_abs_raw_difference": 0.0,
+        "nan": 4623,
+        "neginf": 0,
+        "passed": true,
+        "posinf": 0,
+        "rows": 586958
+      },
+      "xpehh": {
+        "both_stored_rank_columns_exact": true,
+        "compatibility_tsv_sha256": "288089e3770b4d84dc193b80eb4f63b332f23c4ae82fe398402005be01b13ee0",
+        "finite": 586422,
+        "grid_checksum": "b859915e40a94f701b1385e4fc7622f2f97234b952a1508bccc9eced5ba7a013",
+        "historical_tsv_sha256": "67cbf1bc5358c4f9fb9e2793fda751bb8986c373918198dd1afcebf1125358fb",
+        "max_abs_raw_difference": 0.0,
+        "nan": 536,
+        "neginf": 0,
+        "passed": true,
+        "posinf": 0,
+        "rows": 586958
+      },
+      "xpnsl": {
+        "both_stored_rank_columns_exact": true,
+        "compatibility_tsv_sha256": "c731c1994af398efa52be8886560939f60b6c1963ba779dead3182aca79557af",
+        "finite": 586958,
+        "grid_checksum": "b859915e40a94f701b1385e4fc7622f2f97234b952a1508bccc9eced5ba7a013",
+        "historical_tsv_sha256": "1eafb085b1f294dc625a55dfb06fcd6b62801d5d873bb9eaa6e6bf1872892913",
+        "max_abs_raw_difference": 0.0,
+        "nan": 0,
+        "neginf": 0,
+        "passed": true,
+        "posinf": 0,
+        "rows": 586958
+      }
+    }
+  },
+  "gate_2c_fixture": {
+    "chr2_source_data_used": false,
+    "command": [
+      "python3",
+      "-m",
+      "pytest",
+      "-q",
+      "tests/test_normalize_vnext.py"
+    ],
+    "eligible_fixture_scores": [
+      -2,
+      0,
+      2,
+      0,
+      5
+    ],
+    "exit_code": 0,
+    "gate": "2c",
+    "mean": 1,
+    "minimum_ascending_ranks": [
+      1,
+      2,
+      4,
+      2,
+      5
+    ],
+    "minimum_descending_ranks": [
+      5,
+      3,
+      2,
+      3,
+      1
+    ],
+    "passed": true,
+    "population_variance": 5.6,
+    "python": "3.12.0",
+    "ranking_denominator": 5,
+    "scope": "hand-calculated and edge-case fixtures",
+    "sha256": {
+      "src/exp_heatmap/normalize.py": "0b95f01496a79d086da7ffd9fac1370b8f77b5f4172a88a4532292bb6834c369",
+      "tests/test_normalize_vnext.py": "9f67dd79c3d4782c89461f9fe389abd81f8cfec73a5048e12d64a185bae8194c"
+    },
+    "test_output": "................                                                         [100%]\n16 passed in 0.68s",
+    "timestamp_utc": "2026-12-09T13:37:23.595079+00:00"
+  },
+  "grid_counts_check": {
+    "assembly": "GRCh37",
+    "checks_passed": true,
+    "contig": "2",
+    "excluded_by_global_mac_guard": 80008,
+    "full_chromosome_checks": [
+      "Both populations' REF/ALT counts against scikit-allel GenotypeArray.count_alleles",
+      "Every vNext rule against independent integer count inequalities or source INFO/AF",
+      "REF/ALT swap invariance for all six genotype-derived rows",
+      "Opposite-fixed masks for every row, singleton exclusion and difference-only mask for the hybrid",
+      "Legacy retained site count and canonical marker SHA-256 against the tagged benchmark"
+    ],
+    "hybrid_difference_only": 11,
+    "manifest_sha256": "ba492f99de58ba489e86131e7e3b7c8b2064d089893af80ee6a169c5a6f092fc",
+    "missing_allele_slots": 0,
+    "opposite_fixed": 1,
+    "pooled_singletons": 461330,
+    "source_info_population": "original 2504-sample 1000 Genomes release",
+    "source_panel_sha256": "b4023dc6ee2d62ee89c8d4d347db4d348e65518d66d346574cdae7a4bbd76858",
+    "source_vcf": "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/release/20130502/ALL.chr2.phase3_shapeit2_mvncall_integrated_v5b.20130502.genotypes.vcf.gz",
+    "source_vcf_sha256": "537f740d03c872933310523d8b06e896ef166b70d546b2cfeab1ceee0bc566dd",
+    "table_sha256": "7ea250dc36aef800f41b632b8330d1b503c340f71f89e83e9f2060861afdb46d",
+    "tag_commit": "433c3c7c86aa8316042b2c2010a486d645a9a408",
+    "variant_records": 6786300,
+    "versions": {
+      "numpy": "2.2.6",
+      "scikit-allel": "1.3.13",
+      "zarr": "2.18.7"
+    }
+  },
+  "plot_reader": {
+    "actual_range": [
+      136109851,
+      137108230
+    ],
+    "assembly": "GRCh37",
+    "background_eligible_markers": 644505,
+    "chromosome": "2",
+    "directional_rows_equal_normalized_scores": true,
+    "html_bin_coordinates_and_maxima_exact": true,
+    "input_markers": 2035,
+    "interactive_bins": 600,
+    "legacy_reader_comparison": {
+      "pair": [
+        "CEU",
+        "YRI"
+      ],
+      "positions": 1935,
+      "requested_interval_1_based": [
+        136108646,
+        137108646
+      ],
+      "statistic": "xpehh",
+      "tag_and_vnext_equal": true,
+      "tag_and_vnext_f64_matrix_sha256": "19cc6d85aced9e569ad68604c73486259a5bea0066b66445c5e3f49c5885a8b1",
+      "tag_and_vnext_i64_positions_sha256": "de98b07f3d6905479713769d0d8020486a575c1ab2ffb3bd393acb1a2fa920b9"
+    },
+    "normalized_fst": {
+      "alleles_at_repeated_coordinate": [
+        "155,478,334 [G>A]",
+        "155,478,334 [G>T]"
+      ],
+      "directional_rows_both_equal_descending": true,
+      "display_rule": "Normalized Hudson FST uses the descending score for both orientations of a pair in directional mode. Legacy displays and explicit tail selection retain their respective conventions.",
+      "finite_markers": 31,
+      "input_chromosome_rows": 6786300,
+      "input_markers": 111,
+      "ordered_row_labels": [
+        "CEU_YRI",
+        "YRI_CEU"
+      ],
+      "output": "Hudson_FST_two_alleles.html",
+      "output_sha256": "4726d5c44382ed036f0e15d71a5ece62873003c1f391a50c16b07ee58086ff37",
+      "peak_rss_bytes": 477691904,
+      "requested_interval_1_based": [
+        155476334,
+        155480334
+      ],
+      "source_grid_checksum": "4e3930c96fb08324d8a7e791431c481c3894e7301c42fc241257671167f30ee8",
+      "wall_seconds": 3.1
+    },
+    "normalized_tsv_sha256": "3312c70906b2b786c3d566374c6db55d97c0f90219ffb885b1de31a85abc9e70",
+    "outputs": {
+      "XP-EHH_LCT.html": {
+        "bytes": 4866298,
+        "sha256": "0f07c284ac4c66081990c3ea4c3237e2f8afe44403d74422e1fb707fa5638f1a"
+      },
+      "XP-EHH_LCT.png": {
+        "bytes": 22862,
+        "sha256": "0bca487d2c5da503170a0866bfaf98158de01de462564702356748bc988d343b"
+      }
+    },
+    "requested_interval_1_based": [
+      136108646,
+      137108646
+    ],
+    "row_order": [
+      "CEU_YRI",
+      "YRI_CEU"
+    ],
+    "source_grid_checksum": "b3ba886624d7e588ae39474e66b55bd8750442cc9011196e866803a1530ebe37",
+    "static_png_pixels": [
+      1909,
+      714
+    ],
+    "statistic": "xpehh"
+  },
+  "validation_dataset": "1000 Genomes Phase 3 v5b, GRCh37 chromosome 2, CEU 99, YRI 108",
+  "vnext_pair_storage": [
+    {
+      "normalized_pair_bytes": "66449904",
+      "pair_bytes_total": "95100528",
+      "raw_pair_bytes": "28650624",
+      "raw_shared_counts_bytes": "3448657",
+      "statistic": "xpehh"
+    },
+    {
+      "normalized_pair_bytes": "66567042",
+      "pair_bytes_total": "95303789",
+      "raw_pair_bytes": "28736747",
+      "raw_shared_counts_bytes": "3448657",
+      "statistic": "xpnsl"
+    },
+    {
+      "normalized_pair_bytes": "410825963",
+      "pair_bytes_total": "623430877",
+      "raw_pair_bytes": "212604914",
+      "raw_shared_counts_bytes": "20271378",
+      "statistic": "hudson_fst"
+    },
+    {
+      "normalized_pair_bytes": "40151886",
+      "pair_bytes_total": "66498766",
+      "raw_pair_bytes": "26346880",
+      "raw_shared_counts_bytes": "20271378",
+      "statistic": "delta_tajima_d"
+    }
+  ]
+}

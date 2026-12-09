@@ -1,0 +1,184 @@
+{
+  "timestamp_utc": "2026-12-09T13:37:48.924399+00:00",
+  "source_directory": "https://storage.googleapis.com/gcp-public-data--gnomad/resources/hgdp_1kg/phased_haplotypes_v2",
+  "byte_range": "0-65535",
+  "passing_autosomes": 22,
+  "objects": [
+    {
+      "chromosome": 1,
+      "object": "hgdp1kgp_chr1.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452837613652",
+      "source_range_sha256": "6505bb88ee8151de728373fac9b8eeb73538b39ad8744e1497df570b8f082eb1",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "cb69d924dcb9cbba37debb3a5dfff7b85a912a92be0880645491f0b9c4e8035a"
+    },
+    {
+      "chromosome": 2,
+      "object": "hgdp1kgp_chr2.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452841015540",
+      "source_range_sha256": "d7b9e3db1ef98cea9ae952bdbe261e24d413192b5f08d0a3f0e520fe6edfbe0f",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "073e03defc3a90c138c2a46f82d1365f54b116b7676594a62c7515caa1bd5e79"
+    },
+    {
+      "chromosome": 3,
+      "object": "hgdp1kgp_chr3.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452839828101",
+      "source_range_sha256": "79db791be75f355cfa9496905a31b8883914ef675f80789a73afe1606be16ebb",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "3a814fa8b55d45c879e33575803a8a46005f03ac341409426e6cf8e0a4b041d7"
+    },
+    {
+      "chromosome": 4,
+      "object": "hgdp1kgp_chr4.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452839133758",
+      "source_range_sha256": "e8b0a278e8e8269df4d342a8736340a58e338e4c93c1c96337ee6cb2ab174fca",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "3d4e095d88e7aa694776e5ac0103c59f545e8db8c14cbba6547d0fe9d4611bc4"
+    },
+    {
+      "chromosome": 5,
+      "object": "hgdp1kgp_chr5.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452837185254",
+      "source_range_sha256": "45783b6a8f0af1334ea5f738b1d000864bbb090b2fb0685d49c7a4292ae5bb0b",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "9f58970de9a8ddc21643572941beeafb83dae69e45645760f3242b315fc70cbc"
+    },
+    {
+      "chromosome": 6,
+      "object": "hgdp1kgp_chr6.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452840550614",
+      "source_range_sha256": "6dae43f1ce0b606a4cac63001ffdfda4072903379960c312b2ac7327a0076842",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "3f3365c446a880e77305ba7756ea2ecd0a363ea8e9bbdd489d91e8fdc64053ca"
+    },
+    {
+      "chromosome": 7,
+      "object": "hgdp1kgp_chr7.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452841202889",
+      "source_range_sha256": "b15393cc90a8eb841618439ddd750701f90b08bcb0c492302a9bc1def0986fb7",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "c9c580df8912e251226c0af8f16873ab1f82bbae54f0f0fae14b7d480b55c17f"
+    },
+    {
+      "chromosome": 8,
+      "object": "hgdp1kgp_chr8.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452841576244",
+      "source_range_sha256": "dcbea81fb614b499f78c72090c2708f1dce156dc8b63aa097c2b313004302e69",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "87bc8cab308f2f373f0087786cf2ac2e57edd5c589af8ba2a64ea2081ae3823f"
+    },
+    {
+      "chromosome": 9,
+      "object": "hgdp1kgp_chr9.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452838651554",
+      "source_range_sha256": "f0e8aec50a88c3bd1348d4b985ec177518136617b4487cfeb2db1816cf41f747",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "ef24a034f0fd665d1aa633c541045fce38822c55c9c44e86dac34a0eb729705d"
+    },
+    {
+      "chromosome": 10,
+      "object": "hgdp1kgp_chr10.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452843644842",
+      "source_range_sha256": "af07c7a61b907ddde51657a189ae7e8c8c4406553614f93e316aa3f677c8b20f",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "d37773448575a929276ec5d7f323d48144e510d12910834d958b48b61d569b3c"
+    },
+    {
+      "chromosome": 11,
+      "object": "hgdp1kgp_chr11.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452838889823",
+      "source_range_sha256": "9fb4f9bb3bf1482e342af415943af2510e40a475ade0b92e57e72b26e764e417",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "5dd439c034efb30445b8591b5663bd71b565952bd608194ffedd884764a23215"
+    },
+    {
+      "chromosome": 12,
+      "object": "hgdp1kgp_chr12.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452836920185",
+      "source_range_sha256": "e69b6284fe514b169c57403e2a4b95312796741c4ade9a04ee96055b371849da",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "29e94f6568e39bcfca0387be74f9982db361eda584e8fc8b1d7b734b840e1fa8"
+    },
+    {
+      "chromosome": 13,
+      "object": "hgdp1kgp_chr13.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452840088690",
+      "source_range_sha256": "58b6e02ebbc0a06652eee078d49bfac79e370d98a5d41d09bbabc94293d37ae7",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "a845693a35367ccf81cc379099be17d7fd8d6b4aea9f99e3212dd58d0aadbfdc"
+    },
+    {
+      "chromosome": 14,
+      "object": "hgdp1kgp_chr14.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452837869944",
+      "source_range_sha256": "698821c0a25482b64dcd43dfa50dd6db4e6ac83f962dfe5c85ca5e4dd443906a",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "b7657235188f9e8bc4117bdd1b0383fecbeae8babb794e673adedc9a230f60d1"
+    },
+    {
+      "chromosome": 15,
+      "object": "hgdp1kgp_chr15.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452836916705",
+      "source_range_sha256": "e36bcefad80a8d6200420991cc1f68d68cc0373a5a7333303854d2c961df8add",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "6f8f4a50ca9ac0fc1832a960ac7517a2d08aadd248b5a99e2393f40eecb56e31"
+    },
+    {
+      "chromosome": 16,
+      "object": "hgdp1kgp_chr16.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452846667883",
+      "source_range_sha256": "7d3af203bac8b6d4383df51157da48c9974b074e69148b50d0f6a391b18bad06",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "33c8baac9331a8f8a2cbd6ba7ec429cab2c8dd393467319855c15ca2def1fc07"
+    },
+    {
+      "chromosome": 17,
+      "object": "hgdp1kgp_chr17.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452839159631",
+      "source_range_sha256": "724b10a35eefa0937d2c6618c5ba07d4523984ba212caf938e35f7cbad8526b4",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "ef3fc69ef5594ec1cdad55fffded609eab185e26da23d21e02c7cee596cfcee7"
+    },
+    {
+      "chromosome": 18,
+      "object": "hgdp1kgp_chr18.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452839507079",
+      "source_range_sha256": "b8e9360b7fbac1c0323250f6d1219a2d126f3cd85ca51f83a957917b7b85ed12",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "998f99eb47fe3441158f69ce3c8e5dca2dfad9f5b676780ca0bd44d74cd84baa"
+    },
+    {
+      "chromosome": 19,
+      "object": "hgdp1kgp_chr19.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452836530031",
+      "source_range_sha256": "c8ab02b1417480f57e9f4b92ddd099a170c018305153409f1015ce418c9a055f",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "911ff13859ca6abbb8b75f3ae1322065c67cb7c393834c15f14821eb91a755d8"
+    },
+    {
+      "chromosome": 20,
+      "object": "hgdp1kgp_chr20.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452840291582",
+      "source_range_sha256": "ce032c62106ffb15143049235383e4b3547463455d4054199611f9214d0471d8",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "636344947c99929ee4f6011aeffe75045de8cf7d50632770fefd6fd21f44d0b2"
+    },
+    {
+      "chromosome": 21,
+      "object": "hgdp1kgp_chr21.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452840730543",
+      "source_range_sha256": "295ad3e1e0e99b1f4a51b7c32f01de2891952db4ab643af99b49cd6bace08b8c",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "bebb6bab8583a460eee0539f0d4c027df03cd4b662d844b41fbb0fbbe0404961"
+    },
+    {
+      "chromosome": 22,
+      "object": "hgdp1kgp_chr22.filtered.SNV_INDEL.phased.shapeit5.bcf",
+      "generation": "1691452839099606",
+      "source_range_sha256": "c05eb7ac60ad7ae78bd437d8ed1586625f553497fea2bcf4a08d23490428ffdc",
+      "filter": "bcftools view -iMAC>=2",
+      "command_line_sha256": "81fb5271ca82451ea09f38fa14ef384468734a1046d29c72258c83b9d34d27cc"
+    }
+  ]
+}

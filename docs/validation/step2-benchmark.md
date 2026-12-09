@@ -32,7 +32,26 @@ For each statistic, multiply its one-pair measurement by its unordered pair coun
 
 Shared preparation, raw/normalized vNext products, richer schema columns and additional space for working files are outside these pair-TSV totals. A multi-pair invocation can amortize startup and genotype filtering. Haplotypic scan cost depends on sample size and marker spacing, and an alternative grid changes both integration and output size. The 5.50 GiB peak applies to the measured two-population process. For scale, the same 6,786,300 input positions and 3,376 diploid individuals alone would require 42.67 GiB for one dense int8 genotype array.
 
-Docker was configured for 31.3 GiB and the external SSD had roughly 180 GiB free before the run. The Mac has ample room for one-pair validation. An eight-population, single-setting pilot is plausible locally if a vNext trial on the selected panel confirms its working disk and memory. At 12 populations, three legacy settings alone project to 177.4 GiB of TSVs. The 50/63-population pairwise scenarios warrant server storage or a validated change of representation before launch.
+Docker was configured for 31.3 GiB and the external SSD had roughly 180 GiB free before the run. The Mac has ample room for one-pair validation. The tagged pair files alone fit an eight-population, single-setting pilot. The measured vNext storage requirements follow below. At 12 populations, three legacy settings alone project to 177.4 GiB of TSVs. The 50/63-population pairwise scenarios warrant server storage or a validated change of representation before launch.
+
+## Storage with the validated vNext settings
+
+We also measured the new files, using the same 207 individuals. Both XP statistics integrated over 645,108 markers with genotype-derived pooled MAF >0.05. FST and ΔTajima’s D used all 6,786,300 input SNP records. The FST files carry all sites, including sites where the denominator is zero. New ΔD files include finite raw window differences and both endpoints. These choices drive the storage decision for this design.
+
+| Statistic | Raw pair TSV (MB) | Normalized pair TSV (MB) | Raw and normalized (MB) |
+| --- | ---: | ---: | ---: |
+| XP-EHH | 28.65 | 66.45 | 95.10 |
+| XP-nSL | 28.74 | 66.57 | 95.30 |
+| Hudson FST | 212.60 | 410.83 | 623.43 |
+| ΔTajima’s D | 26.35 | 40.15 | 66.50 |
+
+The four statistics occupy **880.33 MB of pair TSVs** for one pair on chr2. The per-population count archives occupied another 94.88 MB across the four raw and four normalized directories. Each archive is shared by the pairs in that run. Reproduce the byte counts with `step2_run.py --mode storage` after computing and normalizing.
+
+Using the same 11.84638 autosomal length factor gives **292.0 GB for eight populations** and **688.3 GB for twelve** for a single four-statistic setting. The mixed 50/63-population design (two XP statistics and FST) gives **17.19 TB for one setting**. These projections cover uncompressed raw and normalized pair TSVs. They assume the observed density, sample sizes, fraction of finite scores and text precision. Future datasets, filters and storage formats will change the totals. A second full run for determinism is a validation expense and is excluded here.
+
+**Compute placement.** Use the Mac for Step 2 and a one-chromosome pilot. Use server storage for a whole-genome pilot retaining both tables under these settings. With ΔTajima’s D omitted, an eight-population pilot still projects to 270.0 GB of pair TSVs. Unfiltered FST accounts for 14.42 TB of the 17.19 TB mixed projection. The team can revisit caching and compressed storage before a 50/63-population run. The large FST output also makes on-demand pair export worth measuring if Step 2e proceeds. In the proposed mixed design, the 106.1 MB HTML projection applies to the 63-population FST view. Keep the 50-population display baseline for the haplotype statistics.
+
+The 1000G ΔTajima’s D result on the published tag reproduces a software defect. The recommendation to omit ΔD from the primary HGDP+1KG phased-cohort scan rests on separate evidence. All 22 upstream autosome headers record the `MAC>=2` filter, which removes release-wide singletons before ExP can recover the site-frequency spectrum. [Phased release documentation](https://storage.googleapis.com/gcp-public-data--gnomad/resources/hgdp_1kg/phased_haplotypes_v2/README.md)
 
 ## Inputs and checks
 
