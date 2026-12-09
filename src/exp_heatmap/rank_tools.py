@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from exp_heatmap.logging import get_logger
+from exp_heatmap.vnext_stats import STATISTICS, STATUS_CODES
 
 logger = get_logger(__name__)
 
@@ -89,7 +90,7 @@ def compute_log10_rank_scores(rank_scores):
 
 def compute_rank_scores_for_series(values, ascending):
     """
-    Compute -log10 empirical rank scores for one vector of test values.
+    Reproduce the rounded v1.3.2 rank scores for the compatibility writer.
 
     Missing values are preserved as NaN so callers can keep pair-specific missingness
     in downstream outputs and plots.
@@ -109,32 +110,34 @@ def compute_rank_scores_for_series(values, ascending):
     return output
 
 
-def rank_across_genome(test_data, top_lowest):
+def rank_across_genome(test_data, top_lowest, *, statistic=None):
+    """Rank the eligible observations from one pair and one supplied background.
+
+    Pass the sidecar's statistic name for an explicit choice. ExP tables with
+    one known statistic are recognized by name. Older custom tables may store
+    the statistic in their last column. Use normalize to pool raw files and
+    record their chromosomes, configuration and ranking denominator.
     """
-    Compute genome-wide empirical rank scores for test statistics.
-    
-    This function ranks all variants by their test statistic value and
-    computes -log10 transformed rank scores for visualization.
-    
-    Args:
-        test_data: DataFrame with test results (last column contains test values)
-        top_lowest: If True, sort ascending (lowest values ranked first);
-                   if False, sort descending (highest values ranked first)
-                   
-    Returns:
-        DataFrame with added columns: 'rank', 'empirical_rank_score', '-log10_rank_score'
-    """
-    # The test files always have the test values saved in the last column
-    test_name = test_data.columns[-1]
+    if statistic is None:
+        candidates = [name for name in STATISTICS if name in test_data]
+        if len(candidates) == 1:
+            statistic = candidates[0]
+        elif not candidates and "status_code" not in test_data and len(test_data.columns):
+            statistic = test_data.columns[-1]
+        else:
+            raise ValueError("Specify the statistic column for this table")
+    if statistic not in test_data:
+        raise ValueError(f"Missing statistic column: {statistic}")
+    pair = ["population_a", "population_b"]
+    if all(column in test_data for column in pair) and len(test_data[pair].drop_duplicates()) > 1:
+        raise ValueError("Supply one population pair per ranking background")
 
-    valid_data = test_data.dropna(axis=0).copy()
-    valid_data.sort_values(by=test_name, inplace=True, ascending=top_lowest)
-
-    test_results = valid_data[test_name].values
-    ranks = compute_ranks(test_results)
-    valid_data["rank"] = ranks
-    rank_scores = compute_empirical_rank_scores(ranks)
-    valid_data["empirical_rank_score"] = rank_scores
-    valid_data["-log10_rank_score"] = compute_log10_rank_scores(rank_scores)
-
-    return valid_data
+    eligible = np.isfinite(test_data[statistic])
+    if "status_code" in test_data:
+        eligible &= test_data["status_code"].eq(STATUS_CODES["ok"])
+    result = test_data.loc[eligible].sort_values(statistic, ascending=top_lowest, kind="stable").copy()
+    ranks = result[statistic].rank(method="min", ascending=top_lowest).astype("int64")
+    result["rank"] = ranks
+    result["empirical_rank_score"] = ranks / len(result)
+    result["-log10_rank_score"] = -np.log10(result["empirical_rank_score"])
+    return result

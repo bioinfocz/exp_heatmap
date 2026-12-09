@@ -6,6 +6,7 @@ that enable zooming, panning, and hover tooltips for detailed exploration
 of cross-population genomic data.
 """
 
+import numpy as np
 import pandas as pd
 from typing import Optional, Tuple, Union
 
@@ -18,6 +19,7 @@ from exp_heatmap.plot import (
     pop_to_superpop,
     create_plot_input,
     downsample_heatmap_columns,
+    resolve_row_pairs,
     warn_if_values_are_clipped,
     CBAR_VMIN_1000G,
     CBAR_VMAX_1000G,
@@ -25,6 +27,31 @@ from exp_heatmap.plot import (
 from exp_heatmap.logging import get_logger
 
 logger = get_logger(__name__)
+
+
+def _marker_axis(frame):
+    """Give each allele its own Plotly cell when genomic coordinates repeat."""
+    positions = frame.columns
+    if positions.is_unique:
+        return positions, "linear"
+    duplicate = positions.duplicated(keep=False)
+    alleles = frame.attrs.get("repeated_position_alleles", {})
+    seen = {}
+    labels = []
+    for pos, repeated in zip(positions, duplicate):
+        label = f"{pos:,}"
+        if repeated:
+            ordinal = seen.get(pos, 0)
+            known = alleles.get(pos, ())
+            suffix = known[ordinal] if ordinal < len(known) else str(ordinal + 1)
+            label = f"{label} [{suffix}]"
+            seen[pos] = ordinal + 1
+        labels.append(label)
+    return labels, "category"
+
+
+def _in_region(frame, start, end):
+    return frame.loc[:, (frame.columns >= start) & (frame.columns <= end)]
 
 
 def plot_interactive_heatmap(
@@ -93,62 +120,54 @@ def plot_interactive_heatmap(
     plotly.graph_objects.Figure
         Interactive Plotly figure object. Also saves to HTML file.
     """
-    input_df = input_df.copy()
-    
-    # Filter to specified region
-    columns = [c for c in input_df.columns if start <= c <= end]
-    if not columns:
+    input_df = _in_region(input_df, start, end)
+    if input_df.shape[1] == 0:
         raise ValueError(f"No data found in range {start}-{end}")
-    input_df = input_df[columns]
     
     # Downsample if too many variants
     n_cols = len(input_df.columns)
     if max_columns is not None and n_cols > max_columns:
-        bins = np.array_split(range(n_cols), max_columns)
-        downsampled_data = []
-        downsampled_positions = []
+        input_df, was_downsampled = downsample_heatmap_columns(
+            input_df,
+            max_columns=max_columns,
+            aggregation="max",
+        )
+        if was_downsampled:
+            logger.debug(
+                f"Downsampled from {n_cols:,} to {len(input_df.columns):,} positions for interactive view"
+            )
 
-        for bin_indices in bins:
-            bin_data = input_df.iloc[:, bin_indices]
-            # Take max across the bin for each row (preserves selection signals)
-            downsampled_data.append(bin_data.max(axis=1))
-            # Use the middle position of the bin as the representative position
-            mid_idx = bin_indices[len(bin_indices) // 2]
-            downsampled_positions.append(input_df.columns[mid_idx])
-        
-        input_df = pd.DataFrame(downsampled_data, index=downsampled_positions).T
-        input_df.columns = downsampled_positions
-        
-        logger.debug(f"Downsampled from {n_cols:,} to {len(input_df.columns):,} positions for interactive view")
-    
-    is_1000genomes = populations == "1000Genomes"
+    is_1000genomes = populations == "1000Genomes" and input_df.index.name != "superpop_pairs"
     if is_1000genomes:
         populations = populations_1000genomes
-    
+
     if display_limit is not None:
         if display_values == "higher":
             input_df = input_df.where(input_df >= display_limit, 0)
         elif display_values == "lower":
             input_df = input_df.where(input_df <= display_limit, 0)
-    
+
+    values_array = input_df.to_numpy(dtype=float)
+    has_finite = bool(np.isfinite(values_array).any())
     if zmin is None:
-        zmin = CBAR_VMIN_1000G if is_1000genomes else input_df.min().min()
+        zmin = CBAR_VMIN_1000G if is_1000genomes else (float(np.nanmin(values_array)) if has_finite else None)
     if zmax is None:
-        zmax = CBAR_VMAX_1000G if is_1000genomes else input_df.max().max()
+        zmax = CBAR_VMAX_1000G if is_1000genomes else (float(np.nanmax(values_array)) if has_finite else None)
 
     warn_if_values_are_clipped(input_df, zmax)
 
     # Create the heatmap
     fig = go.Figure()
     
+    x, xtype = _marker_axis(input_df)
     fig.add_trace(go.Heatmap(
         z=input_df.values,
-        x=input_df.columns,
+        x=x,
         y=input_df.index,
         colorscale=colorscale,
         zmin=zmin,
         zmax=zmax,
-        hovertemplate='Position: %{x:,}<br>Population pair: %{y}<br>Score: %{z:.3f}<extra></extra>',
+        hovertemplate='Position: %{x}<br>Population pair: %{y}<br>Score: %{z:.3f}<extra></extra>',
         colorbar=dict(
             title=dict(text="-log10(rank score)", side="right"),
             thickness=15,
@@ -260,7 +279,7 @@ def plot_interactive_heatmap(
     # Add range slider for x-axis
     fig.update_xaxes(
         rangeslider=dict(visible=True, thickness=0.05),
-        type="linear"
+        type=xtype
     )
     
     # Save to HTML
@@ -302,18 +321,19 @@ def plot_interactive(
     output: str = "ExP_heatmap_interactive",
     rank_scores: str = "directional",
     populations: Union[str, tuple] = "1000Genomes",
+    chrom: Optional[str] = None,
     **kwargs
 ) -> 'go.Figure':
     """
     High-level function to create interactive heatmap from computed results.
     
     This is the main entry point for creating interactive visualizations
-    from a directory of TSV files produced by the compute step.
+    from a directory of TSV files produced by the compute or normalize step.
     
     Parameters
     ----------
     input_dir : str
-        Path to directory containing TSV files from 'exp_heatmap compute'.
+        Path to directory containing TSV files from 'exp_heatmap compute' or 'exp_heatmap normalize'.
     start : int
         Start genomic position.
     end : int
@@ -328,7 +348,9 @@ def plot_interactive(
         Expected population panel. Provide an iterable of population codes to declare
         the panel explicitly, which makes an incomplete compute directory raise instead
         of rendering a smaller panel. The default "1000Genomes" recovers the panel from
-        the compute-output filenames.
+        the compute-output sidecars or filenames.
+    chrom : str, optional
+        Target chromosome when the input directory or files span multiple chromosomes.
     **kwargs : dict
         Additional arguments passed to plot_interactive_heatmap().
 
@@ -344,6 +366,7 @@ def plot_interactive(
         end=end,
         populations=populations,
         rank_scores=rank_scores,
+        chrom=chrom,
     )
     resolved_populations = plot_input.attrs.get("population_mode", "1000Genomes")
 
@@ -397,11 +420,12 @@ def create_comparison_view(
         Interactive comparison figure.
     """
     # Extract regions
-    cols1 = [c for c in input_df.columns if region1[0] <= c <= region1[1]]
-    cols2 = [c for c in input_df.columns if region2[0] <= c <= region2[1]]
-    
-    df1 = input_df[cols1]
-    df2 = input_df[cols2]
+    df1 = _in_region(input_df, *region1)
+    df2 = _in_region(input_df, *region2)
+    if df1.shape[1] == 0:
+        raise ValueError(f"No data found in region 1 ({region1[0]}-{region1[1]})")
+    if df2.shape[1] == 0:
+        raise ValueError(f"No data found in region 2 ({region2[0]}-{region2[1]})")
 
     if max_columns is not None:
         df1, _ = downsample_heatmap_columns(df1, max_columns=max_columns, aggregation="max")
@@ -421,11 +445,15 @@ def create_comparison_view(
     zmin = kwargs.get('zmin', min(df1.min().min(), df2.min().min()))
     zmax = kwargs.get('zmax', max(df1.max().max(), df2.max().max()))
     
+    x1, type1 = _marker_axis(df1)
+    x2, type2 = _marker_axis(df2)
+    fig.update_xaxes(type=type1, row=1, col=1)
+    fig.update_xaxes(type=type2, row=1, col=2)
     # Add first heatmap
     fig.add_trace(
         go.Heatmap(
             z=df1.values,
-            x=df1.columns,
+            x=x1,
             y=df1.index,
             colorscale=colorscale,
             zmin=zmin,
@@ -439,7 +467,7 @@ def create_comparison_view(
     fig.add_trace(
         go.Heatmap(
             z=df2.values,
-            x=df2.columns,
+            x=x2,
             y=df2.index,
             colorscale=colorscale,
             zmin=zmin,
@@ -500,16 +528,23 @@ def create_population_focus_view(
     plotly.graph_objects.Figure
         Interactive figure focused on one population.
     """
-    # Filter to rows containing the focus population
-    mask = input_df.index.str.contains(focus_population)
-    filtered_df = input_df[mask]
-    
+    # Filter to rows containing the exact focus population ID (never by substring match)
+    row_pairs = resolve_row_pairs(input_df)
+    mask = [p1 == focus_population or p2 == focus_population for p1, p2 in row_pairs]
+    filtered_df = input_df.loc[mask].copy()
+
     if filtered_df.empty:
         raise ValueError(f"No data found for population: {focus_population}")
-    
+
     # Filter columns to region
-    cols = [c for c in filtered_df.columns if start <= c <= end]
-    filtered_df = filtered_df[cols]
+    filtered_df = _in_region(filtered_df, start, end)
+    if filtered_df.shape[1] == 0:
+        raise ValueError(f"No data found in range {start}-{end}")
+    filtered_df.attrs["label_to_pair"] = {
+        label: pair
+        for label, pair, keep in zip(input_df.index, row_pairs, mask)
+        if keep
+    }
 
     if max_columns is not None:
         filtered_df, _ = downsample_heatmap_columns(
@@ -521,15 +556,20 @@ def create_population_focus_view(
     # Create heatmap
     fig = go.Figure()
     
+    x, xtype = _marker_axis(filtered_df)
     fig.add_trace(go.Heatmap(
         z=filtered_df.values,
-        x=filtered_df.columns,
+        x=x,
         y=filtered_df.index,
         colorscale=kwargs.get('colorscale', 'Blues'),
         colorbar=dict(title="-log10(rank score)")
     ))
     
-    superpop = pop_to_superpop.get(focus_population, "Unknown")
+    custom_superpops = input_df.attrs.get("superpopulations")
+    if isinstance(custom_superpops, dict) and focus_population in custom_superpops:
+        superpop = custom_superpops[focus_population]
+    else:
+        superpop = pop_to_superpop.get(focus_population, "Unknown")
     
     fig.update_layout(
         title=dict(
@@ -543,7 +583,7 @@ def create_population_focus_view(
     )
     
     # Add range slider
-    fig.update_xaxes(rangeslider=dict(visible=True, thickness=0.05))
+    fig.update_xaxes(type=xtype, rangeslider=dict(visible=True, thickness=0.05))
     
     output_file = f"{output}.html"
     fig.write_html(output_file)

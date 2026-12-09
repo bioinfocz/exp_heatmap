@@ -1,25 +1,13 @@
-from exp_heatmap import compute_core, utils
-from exp_heatmap.logging import get_logger
-import sys
+"""Python entry point for the same computation as the vNext compute command."""
 
-logger = get_logger(__name__)
+from .vnext_compute import compute_raw
 
-def compute(zarr_dir: str, panel_file: str, output_dir: str, test: str, chunked: bool = False):
-    utils.check_path_or_exit(zarr_dir)
-    utils.check_path_or_exit(panel_file)
-    try:
-        compute_core.run(
-            zarr_dir=zarr_dir,
-            panel_file=panel_file,
-            output_dir=output_dir,
-            test=test,
-            chunked=chunked,
-        )
-    except KeyboardInterrupt:
-        logger.info("")
-        sys.exit(1)
 
-    logger.info("Compute completed successfully")
-    logger.debug(f"ZARR dir: {zarr_dir}")
-    logger.debug(f"Panel file: {panel_file}")
-    logger.debug(f"Output dir: {output_dir}")
+def compute(zarr_dir, panel_file, output_dir, test="xpehh", chunked=False, **settings):
+    """Write raw pair statistics, population counts, sidecars and the run inventory.
+
+    The historical positional arguments and `test` keyword are accepted. Pass
+    `assembly` if the prepared input has no genome build. Scientific settings
+    follow `compute_raw`, including `legacy=True` for v1.3.2 numerics.
+    """
+    return compute_raw(zarr_dir, panel_file, output_dir, test, chunked=chunked, **settings)

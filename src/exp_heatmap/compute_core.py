@@ -7,6 +7,7 @@ import zarr
 
 from exp_heatmap import rank_tools, utils, xp_utils
 from exp_heatmap.logging import get_logger
+from exp_heatmap.vnext_io import input_data
 
 logger = get_logger(__name__)
 
@@ -36,6 +37,8 @@ def run(
     test="xpehh",
     d_tajima_d_size: int = 13,
     chunked: bool = False,
+    output_writer=None,
+    on_pair_start=None,
 ):
     """
     Compute selection statistics for all population pairs and write one TSV per pair.
@@ -44,7 +47,8 @@ def run(
     mask across all population pairs.
     """
     logger.debug(f"Loading panel file: {panel_file}")
-    panel = pd.read_csv(panel_file, sep="\t", usecols=["sample", "pop", "super_pop"])
+    with input_data(panel_file):
+        panel = pd.read_csv(panel_file, sep="\t", usecols=["sample", "pop", "super_pop"])
     pop_pairs = xp_utils.create_pop_pairs(panel)
 
     logger.debug(f"Loading zarr data: {zarr_dir}")
@@ -66,6 +70,8 @@ def run(
     nonempty_pair_count = 0
 
     for pair in pop_pairs:
+        if on_pair_start is not None:
+            on_pair_start(pair)
         if test in ["xpehh", "xpnsl"]:
             array_pop1 = xp_utils.get_haplotypes(gt, panel, pair[0])
             array_pop2 = xp_utils.get_haplotypes(gt, panel, pair[1])
@@ -127,8 +133,11 @@ def run(
             f"Pair {pair[0]} vs {pair[1]}: {valid_count} valid loci, {nan_count} NaN loci retained in output"
         )
 
-        result_path = os.path.join(output_dir, "_".join(pair) + ".tsv")
-        pair_df.to_csv(result_path, index=False, sep="\t")
+        if output_writer is None:
+            result_path = os.path.join(output_dir, "_".join(pair) + ".tsv")
+            pair_df.to_csv(result_path, index=False, sep="\t")
+        else:
+            output_writer(pair, pair_df)
 
     if nonempty_pair_count == 0:
         logger.warning("All population-pair outputs contain only NaN values.")

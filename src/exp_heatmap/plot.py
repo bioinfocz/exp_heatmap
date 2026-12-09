@@ -1,4 +1,6 @@
+import json
 import os
+import re
 import sys
 import matplotlib
 import seaborn as sns
@@ -15,6 +17,20 @@ from tqdm import tqdm
 from exp_heatmap.logging import get_logger
 
 logger = get_logger(__name__)
+
+INVENTORY_FILENAME = "inventory.tsv"
+DEFAULT_PAIR_SEPARATOR = "_"
+UNDERSCORE_SAFE_PAIR_SEPARATOR = " | "
+FALLBACK_PAIR_SEPARATOR = " :: "
+
+NEW_RANK_SCORE_COLUMNS = {
+    "ascending": "-log10_rank_score_ascending",
+    "descending": "-log10_rank_score_descending",
+}
+LEGACY_RANK_SCORE_COLUMNS = {
+    "ascending": "-log10_p_value_ascending",
+    "descending": "-log10_p_value_descending",
+}
 
 # 1000 Genomes Project data
 populations_1000genomes = ("ACB","ASW","ESN","GWD","LWK","MSL","YRI","BEB","GIH","ITU","PJL","STU","CDX","CHB","CHS","JPT","KHV","CEU","FIN","GBR","IBS","TSI","CLM","MXL","PEL","PUR")
@@ -50,15 +66,228 @@ CBAR_VMIN_1000G = 1.301
 CBAR_VMAX_1000G = 4.833
 
 
+def _is_inventory_file(path):
+    return os.path.basename(str(path)) == INVENTORY_FILENAME
+
+
+def _sidecar_path_for_tsv(tsv_path):
+    stem, _ = os.path.splitext(str(tsv_path))
+    return f"{stem}.json"
+
+
+def _normalize_chromosome_name(chromosome):
+    value = str(chromosome).strip()
+    if value.lower().startswith("chr"):
+        return value[3:]
+    return value
+
+
+def _choose_pair_separator(populations):
+    pops = [str(pop) for pop in populations]
+    if not any(DEFAULT_PAIR_SEPARATOR in pop for pop in pops):
+        return DEFAULT_PAIR_SEPARATOR
+    for candidate in (UNDERSCORE_SAFE_PAIR_SEPARATOR, FALLBACK_PAIR_SEPARATOR, " -> "):
+        if not any(candidate in pop for pop in pops):
+            return candidate
+    return "\t"
+
+
+def format_pair_label(pop1, pop2, separator=None):
+    sep = _choose_pair_separator((pop1, pop2)) if separator is None else separator
+    return f"{pop1}{sep}{pop2}"
+
+
+def _validate_superpopulation_mapping(mapping, source_label="superpopulations"):
+    """
+    Validate and normalize a population-to-superpopulation mapping.
+
+    Accepts either:
+    - dict[str, str]: exact population ID -> group name (the vNext sidecar format), or
+    - dict[str, Iterable[str]]: group name -> collection of population IDs.
+    """
+    if not isinstance(mapping, dict) or not mapping:
+        raise ValueError(f"Invalid {source_label}: expected a non-empty mapping.")
+
+    all_values_are_str = all(isinstance(v, str) for v in mapping.values())
+    if all_values_are_str:
+        normalized = {}
+        for pop, group in mapping.items():
+            if not isinstance(pop, str) or not pop.strip():
+                raise ValueError(f"Invalid {source_label}: population IDs must be non-empty strings.")
+            if not group.strip():
+                raise ValueError(
+                    f"Invalid {source_label}: superpopulation for '{pop}' must be a non-empty string."
+                )
+            normalized[pop] = group
+        return normalized
+
+    normalized = {}
+    for group, members in mapping.items():
+        if not isinstance(group, str) or not group.strip():
+            raise ValueError(f"Invalid {source_label}: group names must be non-empty strings.")
+        if isinstance(members, (str, bytes)) or not hasattr(members, "__iter__"):
+            raise ValueError(
+                f"Invalid {source_label}: values must all be group strings or iterables of population IDs."
+            )
+        for pop in members:
+            if not isinstance(pop, str) or not pop.strip():
+                raise ValueError(f"Invalid {source_label}: population IDs must be non-empty strings.")
+            if pop in normalized and normalized[pop] != group:
+                raise ValueError(
+                    f"Conflicting superpopulation assignments for '{pop}' in {source_label}: "
+                    f"'{normalized[pop]}' vs '{group}'."
+                )
+            normalized[pop] = group
+    if not normalized:
+        raise ValueError(f"Invalid {source_label}: mapping contains no population entries.")
+    return normalized
+
+
+def load_superpopulation_mapping(path):
+    """
+    Load an explicit population-to-superpopulation mapping from a JSON object or panel TSV.
+    """
+    path_str = str(path)
+    if path_str.lower().endswith(".json"):
+        try:
+            with open(path_str, "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Failed to read superpopulation mapping '{path_str}': {exc}") from exc
+        return _validate_superpopulation_mapping(payload, source_label=path_str)
+
+    try:
+        table = pd.read_csv(path_str, sep="\t")
+    except Exception as exc:
+        raise ValueError(f"Failed to read superpopulation table '{path_str}': {exc}") from exc
+
+    pop_col = next((c for c in ("pop", "population", "population_id") if c in table.columns), None)
+    group_col = next(
+        (c for c in ("super_pop", "superpopulation", "group") if c in table.columns), None
+    )
+    if pop_col is None or group_col is None:
+        raise ValueError(
+            f"Superpopulation table '{path_str}' must contain 'pop' and 'super_pop' "
+            f"(or 'population'/'superpopulation') columns; found {list(table.columns)}."
+        )
+
+    mapping = {}
+    for _, row in table[[pop_col, group_col]].dropna().iterrows():
+        pop = str(row[pop_col]).strip()
+        group = str(row[group_col]).strip()
+        if not pop or not group:
+            continue
+        if pop in mapping and mapping[pop] != group:
+            raise ValueError(
+                f"Conflicting superpopulation assignments for '{pop}' in '{path_str}': "
+                f"'{mapping[pop]}' vs '{group}'."
+            )
+        mapping[pop] = group
+
+    if not mapping:
+        raise ValueError(f"Superpopulation table '{path_str}' contains no valid mappings.")
+    return mapping
+
+
+def _read_pair_sidecar(tsv_path):
+    """Read and validate the optional <stem>.json sidecar paired with a TSV file."""
+    sidecar_path = _sidecar_path_for_tsv(tsv_path)
+    if not os.path.exists(sidecar_path):
+        return None
+
+    try:
+        with open(sidecar_path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Failed to parse sidecar JSON '{sidecar_path}': {exc}") from exc
+
+    if not isinstance(payload, dict):
+        raise ValueError(f"Sidecar JSON '{sidecar_path}' must contain a JSON object.")
+
+    pop_a = payload.get("population_a")
+    pop_b = payload.get("population_b")
+    if not isinstance(pop_a, str) or not pop_a.strip() or not isinstance(pop_b, str) or not pop_b.strip():
+        raise ValueError(
+            f"Sidecar JSON '{sidecar_path}' must provide non-empty string 'population_a' and 'population_b' fields."
+        )
+    if pop_a == pop_b:
+        raise ValueError(
+            f"Sidecar JSON '{sidecar_path}' has identical 'population_a' and 'population_b' ('{pop_a}')."
+        )
+
+    statistic = payload.get("statistic")
+    if statistic is not None and (not isinstance(statistic, str) or not statistic.strip()):
+        raise ValueError(f"Sidecar JSON '{sidecar_path}' has an invalid 'statistic' field.")
+
+    superpop_raw = payload.get("superpopulations")
+    superpop_map = None
+    if superpop_raw is not None:
+        if isinstance(superpop_raw, dict) and len(superpop_raw) == 0:
+            superpop_map = None
+        else:
+            superpop_map = _validate_superpopulation_mapping(
+                superpop_raw, source_label=f"sidecar '{sidecar_path}' superpopulations"
+            )
+
+    chrom_val = payload.get("chrom")
+    if chrom_val is None:
+        chrom_val = payload.get("chromosome")
+    if chrom_val is not None:
+        if not isinstance(chrom_val, (str, int)) or not str(chrom_val).strip():
+            raise ValueError(f"Sidecar JSON '{sidecar_path}' has an invalid chromosome field.")
+        chrom_val = str(chrom_val).strip()
+
+    return {
+        "path": sidecar_path,
+        "population_a": pop_a,
+        "population_b": pop_b,
+        "statistic": statistic.strip() if isinstance(statistic, str) else None,
+        "superpopulations": superpop_map,
+        "chrom": chrom_val,
+        "raw": payload,
+    }
+
+
+def _parse_legacy_pair_from_filename(segment_file):
+    pop_pair = os.path.splitext(os.path.basename(segment_file))[0].split(".")[0]
+    parts = pop_pair.split("_")
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        return None
+    return (parts[0], parts[1])
+
+
+def _discover_pair_record(segment_file):
+    if _is_inventory_file(segment_file):
+        logger.debug(f"Skipping directory inventory table: {segment_file}")
+        return None
+
+    sidecar = _read_pair_sidecar(segment_file)
+    if sidecar is not None:
+        return {
+            "path": segment_file,
+            "pair": (sidecar["population_a"], sidecar["population_b"]),
+            "sidecar": sidecar,
+        }
+
+    legacy_pair = _parse_legacy_pair_from_filename(segment_file)
+    if legacy_pair is not None:
+        return {
+            "path": segment_file,
+            "pair": legacy_pair,
+            "sidecar": None,
+        }
+
+    logger.debug(f"Skipping unrecognized TSV filename format without sidecar: {segment_file}")
+    return None
+
+
 def _extract_pop_pairs_from_files(segment_files):
     pop_pairs = []
     for segment_file in sorted(segment_files):
-        pop_pair = os.path.splitext(os.path.basename(segment_file))[0].split(".")[0]
-        parts = pop_pair.split("_")
-        if len(parts) != 2:
-            logger.debug(f"Skipping unrecognized TSV filename format: {segment_file}")
+        record = _discover_pair_record(segment_file)
+        if record is None:
             continue
-        pop_pairs.append(tuple(parts))
+        pop_pairs.append(record["pair"])
     return pop_pairs
 
 
@@ -78,7 +307,7 @@ def resolve_population_configuration(populations, segment_files):
     Pass an explicit iterable to declare the expected panel; the row-count check in
     plot_exp_heatmap then compares against the declared size, so a compute directory
     missing whole populations fails instead of silently rendering a smaller panel.
-    Pass "1000Genomes" to recover the panel from the compute-output filenames instead.
+    Pass "1000Genomes" to recover the panel from the compute-output sidecars or filenames instead.
     """
     if populations != "1000Genomes":
         declared = tuple(populations)
@@ -99,6 +328,77 @@ def resolve_population_configuration(populations, segment_files):
     return inferred
 
 
+def _split_pair_label(label, known_populations=None, separator=None):
+    """Resolve a single pair row label back into an exact (pop1, pop2) tuple."""
+    if isinstance(label, tuple) and len(label) == 2:
+        return (str(label[0]), str(label[1]))
+
+    text = str(label)
+    if separator is not None:
+        parts = text.split(separator)
+        if len(parts) == 2 and parts[0] and parts[1]:
+            return (parts[0], parts[1])
+
+    for safe_sep in (UNDERSCORE_SAFE_PAIR_SEPARATOR, FALLBACK_PAIR_SEPARATOR):
+        if safe_sep in text:
+            parts = text.split(safe_sep)
+            if len(parts) == 2 and parts[0] and parts[1]:
+                return (parts[0], parts[1])
+
+    if known_populations:
+        known_list = list(dict.fromkeys(str(p) for p in known_populations))
+        matches = []
+        for p1 in known_list:
+            prefix = f"{p1}_"
+            if text.startswith(prefix):
+                rem = text[len(prefix):]
+                if rem in known_list and rem != p1:
+                    matches.append((p1, rem))
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise ValueError(
+                f"Ambiguous pair row label '{text}' matches multiple population pairs: {matches}. "
+                f"Use explicit pair metadata or sidecar JSON files."
+            )
+
+    parts = text.split("_")
+    if len(parts) == 2 and parts[0] and parts[1]:
+        return (parts[0], parts[1])
+
+    raise ValueError(
+        f"Cannot unambiguously resolve population pair from row label '{text}'. "
+        f"Population IDs containing '_' require explicit pair metadata (via create_plot_input "
+        f"with <stem>.json sidecars or DataFrame.attrs['label_to_pair'])."
+    )
+
+
+def resolve_row_pairs(input_df, known_populations=None):
+    """
+    Return the ordered (pop1, pop2) tuple for every row of a heatmap DataFrame.
+
+    Prefers explicit pair metadata stored in ``input_df.attrs['label_to_pair']`` so
+    population IDs containing underscores or overlapping prefixes are never split by
+    delimiter heuristics.
+    """
+    if isinstance(input_df.index, pd.MultiIndex) and input_df.index.nlevels == 2:
+        return [(str(a), str(b)) for a, b in input_df.index]
+
+    label_to_pair = input_df.attrs.get("label_to_pair")
+    if isinstance(label_to_pair, dict) and all(label in label_to_pair for label in input_df.index):
+        return [tuple(label_to_pair[label]) for label in input_df.index]
+
+    if known_populations is None:
+        attrs_pops = input_df.attrs.get("populations")
+        if attrs_pops is not None:
+            known_populations = tuple(attrs_pops)
+    separator = input_df.attrs.get("pair_separator")
+    return [
+        _split_pair_label(label, known_populations=known_populations, separator=separator)
+        for label in input_df.index
+    ]
+
+
 def verify_declared_panel_is_complete(declared_populations, loaded_pairs):
     """
     Fail with a specific message when a declared panel is not fully present on disk.
@@ -108,7 +408,10 @@ def verify_declared_panel_is_complete(declared_populations, loaded_pairs):
     stated which populations to expect.
     """
     expected = {tuple(sorted(pair)) for pair in combinations(declared_populations, 2)}
-    found = {tuple(sorted(pair.split("_"))) for pair in loaded_pairs}
+    found = {
+        tuple(sorted(_split_pair_label(pair, known_populations=declared_populations)))
+        for pair in loaded_pairs
+    }
     missing = sorted(expected - found)
     if not missing:
         return
@@ -116,7 +419,8 @@ def verify_declared_panel_is_complete(declared_populations, loaded_pairs):
     absent = sorted(
         pop for pop in declared_populations if not any(pop in pair for pair in found)
     )
-    preview = ", ".join(f"{p1}_{p2}" for p1, p2 in missing[:5])
+    preview_sep = _choose_pair_separator(declared_populations)
+    preview = ", ".join(format_pair_label(p1, p2, separator=preview_sep) for p1, p2 in missing[:5])
     if len(missing) > 5:
         preview += f", ... ({len(missing) - 5} more)"
 
@@ -215,218 +519,522 @@ def downsample_heatmap_columns(input_df, max_columns, aggregation="max"):
 
     downsampled_df = pd.DataFrame(downsampled_rows, index=representative_positions).T
     downsampled_df.columns = representative_positions
+    downsampled_df.attrs.update(input_df.attrs)
+    downsampled_df.attrs.pop("repeated_position_alleles", None)
     return downsampled_df, True
 
-def create_plot_input(input_dir, start, end, populations="1000Genomes", rank_scores="directional"):
+
+def _resolve_rank_score_columns(columns, rank_mode, segment_file):
+    """
+    Resolve ascending/descending rank-score columns for a pair TSV.
+
+    Supports both vNext ('-log10_rank_score_*') and legacy ('-log10_p_value_*') schemas.
+    Raw compute files lacking rank-score columns fail with a message directing the user
+    to run 'normalize' first.
+    """
+    col_set = set(columns)
+    has_new = any(c in col_set for c in NEW_RANK_SCORE_COLUMNS.values())
+    has_legacy = any(c in col_set for c in LEGACY_RANK_SCORE_COLUMNS.values())
+
+    if has_new:
+        schema = NEW_RANK_SCORE_COLUMNS
+    elif has_legacy:
+        schema = LEGACY_RANK_SCORE_COLUMNS
+    else:
+        raise ValueError(
+            f"Input file '{segment_file}' does not contain rank-score columns "
+            f"('-log10_rank_score_ascending'/'-log10_rank_score_descending' or legacy "
+            f"'-log10_p_value_ascending'/'-log10_p_value_descending'). Raw compute outputs "
+            f"must be normalized first: run 'exp_heatmap normalize' before plotting."
+        )
+
+    if rank_mode == "ascending":
+        needed = (schema["ascending"], schema["ascending"])
+    elif rank_mode == "descending":
+        needed = (schema["descending"], schema["descending"])
+    else:
+        needed = (schema["descending"], schema["ascending"])
+
+    missing = [col for col in dict.fromkeys(needed) if col not in col_set]
+    if missing:
+        raise ValueError(
+            f"Input file '{segment_file}' is missing required rank-score column(s) "
+            f"{', '.join(missing)} for rank_scores='{rank_mode}'. Run 'exp_heatmap normalize' "
+            f"to produce normalized rank-score outputs."
+        )
+    return needed
+
+
+def _legacy_name_matches_chrom(name_value, norm_requested):
+    text = str(name_value).strip()
+    if _normalize_chromosome_name(text) == norm_requested:
+        return True
+    match = re.match(r"^(?:chr)?([^_\-\s\.]+)", text, flags=re.IGNORECASE)
+    return bool(match and match.group(1) == norm_requested)
+
+
+def _check_rank_background(sidecar, chromosome, reference):
+    """Compare declared scientific identities across plotted pairs. Finite counts are pair-specific."""
+    record = sidecar["raw"]
+    if record.get("output_stage") not in (None, "normalized"):
+        return
+    background = record.get("ranking_background")
+    fields = {"scientific_config_hash": record.get("scientific_config_hash")}
+    if isinstance(background, dict):
+        grids = background.get("grid_checksums") or {}
+        chroms = background.get("chromosomes")
+        if not isinstance(grids, dict) or (chroms is not None and not isinstance(chroms, (list, tuple))):
+            raise ValueError(f"Invalid ranking background metadata in '{sidecar['path']}'.")
+        if chroms is not None or grids:
+            names = chroms if chroms is not None else grids
+            declared_chromosomes = frozenset(_normalize_chromosome_name(c) for c in names)
+            if grids and declared_chromosomes != {_normalize_chromosome_name(c) for c in grids}:
+                raise ValueError(f"Inconsistent ranking background chromosomes and grid checksums in '{sidecar['path']}'.")
+            fields["ranking background chromosomes"] = declared_chromosomes
+        for chrom, checksum in grids.items():
+            fields[f"ranking grid for {_normalize_chromosome_name(chrom)}"] = checksum
+    if chromosome is not None and record.get("grid_checksum") is not None:
+        key = f"ranking grid for {chromosome}"
+        if fields.get(key) is not None and fields[key] != record["grid_checksum"]:
+            raise ValueError(f"Displayed grid disagrees with {key} in '{sidecar['path']}'.")
+        fields[key] = record["grid_checksum"]
+    for field, value in fields.items():
+        if value is not None and reference.setdefault(field, value) != value:
+            raise ValueError(f"Conflicting {field} across normalized pair files at '{sidecar['path']}'.")
+
+
+PLOT_READ_CHUNK = 65_536
+
+
+def _read_pair_region(path, sidecar, rank_mode, start, end, chrom):
+    """Scan only coordinates and score columns, retaining rows in the displayed interval."""
+    header = pd.read_csv(path, sep="\t", nrows=0).columns
+    if "variant_pos" not in header:
+        raise ValueError(f"Input file '{path}' is missing required 'variant_pos' column.")
+    if ("REF" in header) != ("ALT" in header):
+        raise ValueError(f"Input file '{path}' must supply REF and ALT together.")
+    # Swapping population IDs preserves Hudson FST. Positive outliers use the same upper tail.
+    if (rank_mode == "directional" and sidecar is not None
+            and sidecar["statistic"] == "hudson_fst" and sidecar["raw"].get("output_stage") == "normalized"):
+        rank_mode = "descending"
+    scores = _resolve_rank_score_columns(header, rank_mode, path)
+    marker_cols = ["variant_pos", *[c for c in ("REF", "ALT", "window_end") if c in header]]
+    value_cols = list(dict.fromkeys([*marker_cols, *scores]))
+    declared = sidecar["chrom"] if sidecar is not None else None
+    label_col = "CHROM" if "CHROM" in header else ("name" if "name" in header and declared is None else None)
+    requested = _normalize_chromosome_name(chrom) if chrom is not None else None
+    cols = value_cols + ([label_col] if label_col else [])
+    seen = {}
+    selected_labels = {}
+    min_pos = max_pos = None
+    slices = []
+
+    for block in pd.read_csv(path, sep="\t", usecols=cols, chunksize=PLOT_READ_CHUNK,
+                             dtype={label_col: str} if label_col else None):
+        if label_col:
+            labels = block[label_col]
+            raw_labels = [str(x) for x in labels.dropna().unique()]
+            if label_col == "CHROM" and (labels.hasnans or any(not x.strip() for x in raw_labels)):
+                raise ValueError(f"Missing or blank CHROM in '{path}'.")
+            allowed = []
+            for raw in raw_labels:
+                label = raw.strip()
+                if not label:
+                    continue
+                norm = _normalize_chromosome_name(label)
+                seen[norm] = label
+                matches = (label_col == "name" and requested is not None
+                           and _legacy_name_matches_chrom(label, requested))
+                if requested is None or norm == requested or matches:
+                    selected_labels[requested or norm] = label
+                    allowed.append(raw)
+            if requested is None and len(seen) > 1:
+                raise ValueError(f"Input file '{path}' contains multiple chromosomes. Pass --chrom to select one.")
+            if requested is not None:
+                block = block.loc[labels.isin(allowed)]
+        elif declared is not None:
+            norm = _normalize_chromosome_name(declared)
+            if requested is not None and requested != norm:
+                continue
+            selected_labels[norm] = declared
+
+        if block.empty:
+            continue
+        pos = block["variant_pos"]
+        low, high = int(pos.min()), int(pos.max())
+        min_pos = low if min_pos is None else min(min_pos, low)
+        max_pos = high if max_pos is None else max(max_pos, high)
+        mask = pos.between(start, end)
+        if mask.any():
+            slices.append(block.loc[mask, value_cols])
+
+    if label_col == "CHROM" and declared is not None and len(seen) == 1:
+        if _normalize_chromosome_name(declared) not in seen:
+            raise ValueError(f"Chromosome mismatch between '{path}' and sidecar '{sidecar['path']}'.")
+    selected = pd.concat(slices, ignore_index=True) if slices else pd.DataFrame(columns=value_cols)
+    norm, display = next(iter(selected_labels.items()), (None, None))
+    actual_range = None if min_pos is None else (min_pos, max_pos)
+    return selected, scores, norm, display, actual_range
+
+
+
+def create_plot_input(
+    input_dir,
+    start,
+    end,
+    populations="1000Genomes",
+    rank_scores="directional",
+    chrom=None,
+):
     """
     Generate a pandas DataFrame for plotting from a directory of pairwise population .tsv files.
 
+    Supports both legacy TSVs (``POP1_POP2.tsv`` with ``-log10_p_value_*`` columns) and vNext
+    normalized TSVs paired with ``<stem>.json`` sidecars (explicit ``population_a``,
+    ``population_b``, ``statistic``, optional ``superpopulations``, ``CHROM``, and
+    ``-log10_rank_score_*`` columns), while ignoring ``inventory.tsv``.
+
     Parameters:
-        input_dir (str): Directory containing .tsv files named as 'POP1_POP2.*.tsv' for each population pair.
+        input_dir (str): Directory containing pairwise .tsv files (and optional <stem>.json sidecars).
         start (int): Start genomic position (X-axis lower bound).
         end (int): End genomic position (X-axis upper bound).
         populations (iterable or "1000Genomes"): List of population names to include and order in the heatmap. If not using 1000 Genomes, provide a custom iterable.
         rank_scores (str): Determines which rank-score mode to use:
             - "ascending": Use ascending rank scores (lowest test values ranked first).
             - "descending": Use descending rank scores (highest test values ranked first).
-            - "directional" / legacy "2-tailed": For pop1_pop2, use descending; for pop2_pop1, use ascending.
-            
-            Note: TSV column names contain "p_value" for backward compatibility, but these are
-            empirical rank scores (genome-wide percentile ranks transformed to -log10 scale),
-            not classical p-values.
+            - "directional" / legacy "2-tailed": Use descending for pop1_pop2 and ascending for pop2_pop1.
+              With normalized Hudson FST, swapping populations preserves the statistic and both rows use descending.
+        chrom (str, optional): Target chromosome when an input directory or file spans multiple chromosomes.
 
     Returns:
-        pd.DataFrame: Formatted data for heatmap plotting.
+        pd.DataFrame: Formatted data for heatmap plotting, with explicit pair metadata in ``attrs``.
     """
-    df_list = []
-    pop_id_list = []
-    segment_files = sorted(glob.glob(os.path.join(input_dir, "*.tsv")))
+    rank_mode = normalize_rank_score_mode(rank_scores)
+    all_tsv_files = sorted(glob.glob(os.path.join(input_dir, "*.tsv")))
+
     panel_was_declared = populations != "1000Genomes"
-    populations = resolve_population_configuration(populations, segment_files)
-    population_sorter = populations_1000genomes if populations == "1000Genomes" else populations
-    index = 1
-    
-    # Load population pair files between start and end and check if the populations are in the population_sorter
-    _first_file_range = None
-    for segment_file in tqdm(segment_files, desc="Loading population pair files"):
-        pop_pair = os.path.splitext(os.path.basename(segment_file))[0].split(".")[0]
-        p1, p2 = pop_pair.split("_")
-        
-        if all(x in population_sorter for x in (p1, p2)):
-            pop_id_list.append(pop_pair)
+    declared_set = set(populations) if panel_was_declared else None
+    discovered_records = []
+    for path in all_tsv_files:
+        if _is_inventory_file(path):
+            continue
+        record = _discover_pair_record(path)
+        if record is None:
+            header = pd.read_csv(path, sep="\t", nrows=0).columns
+            if "variant_pos" not in header:
+                continue
+            stem = os.path.basename(path).split(".", 1)[0]
+            if declared_set is not None and not any(
+                stem.startswith(pop + "_") and stem[len(pop) + 1:] in declared_set for pop in declared_set
+            ):
+                continue
+            pair = _split_pair_label(stem, known_populations=declared_set)
+            record = {"path": path, "pair": pair, "sidecar": None}
+        discovered_records.append(record)
 
-            segments = pd.read_csv(segment_file, sep="\t")
-            if _first_file_range is None:
-                _first_file_range = (int(segments.variant_pos.min()), int(segments.variant_pos.max()))
-            segments = segments[(segments.variant_pos >= start) & (segments.variant_pos <= end)]
-
-            df_list.append(segments)
-
-        else:
-            logger.debug(f"[{index}/{len(segment_files)}] Skipping {pop_pair} from {segment_file}. {p1} or {p2} not in provided population list.")
-            
-        index += 1
-
-    if not df_list:
+    if not discovered_records:
         raise ValueError(f"No compatible TSV files were found in '{input_dir}'.")
 
+    loaded_entries = []
+    seen_chroms = {}
+    seen_statistics = set()
+    rank_reference = {}
+    merged_superpopulations = {}
+    _first_file_range = None
+
+    for index, record in enumerate(tqdm(discovered_records, desc="Loading population pair files"), start=1):
+        p1, p2 = record["pair"]
+        segment_file = record["path"]
+        sidecar = record["sidecar"]
+
+        if declared_set is not None and not (p1 in declared_set and p2 in declared_set):
+            logger.debug(
+                f"[{index}/{len(discovered_records)}] Skipping ({p1}, {p2}) from {segment_file}. "
+                f"Not in declared population list."
+            )
+            continue
+
+        sliced, (score_col1, score_col2), norm_chrom, display_chrom, file_range = _read_pair_region(
+            segment_file, sidecar, rank_mode, start, end, chrom
+        )
+        if chrom is not None and file_range is None:
+            continue
+
+        if norm_chrom is not None:
+            seen_chroms.setdefault(norm_chrom, display_chrom)
+            if chrom is None and len(seen_chroms) > 1:
+                chrom_labels = ", ".join(seen_chroms.values())
+                raise ValueError(
+                    f"Input directory '{input_dir}' mixes multiple chromosomes ({chrom_labels}). "
+                    f"A plot covers one chromosome; pass '--chrom' / chrom=... or provide a "
+                    f"single-chromosome directory."
+                )
+
+        if sidecar is not None:
+            _check_rank_background(sidecar, norm_chrom, rank_reference)
+            if sidecar["statistic"] is not None:
+                seen_statistics.add(sidecar["statistic"])
+                if len(seen_statistics) > 1:
+                    raise ValueError(
+                        f"Input directory '{input_dir}' mixes multiple statistics "
+                        f"({', '.join(sorted(seen_statistics))}). Plot one statistic at a time."
+                    )
+            if sidecar["superpopulations"] is not None:
+                for pop_id, group_name in sidecar["superpopulations"].items():
+                    if pop_id in merged_superpopulations and merged_superpopulations[pop_id] != group_name:
+                        raise ValueError(
+                            f"Conflicting superpopulation mapping for '{pop_id}' across sidecars: "
+                            f"'{merged_superpopulations[pop_id]}' vs '{group_name}'."
+                        )
+                    merged_superpopulations[pop_id] = group_name
+
+        if _first_file_range is None:
+            _first_file_range = file_range
+        loaded_entries.append(
+            {
+                "pair": (p1, p2),
+                "path": segment_file,
+                "df": sliced,
+                "score_col1": score_col1,
+                "score_col2": score_col2,
+                "chrom": display_chrom,
+            }
+        )
+
+    if not loaded_entries:
+        if chrom is not None:
+            raise ValueError(f"No data found for chromosome '{chrom}' in '{input_dir}'.")
+        raise ValueError(f"No compatible TSV files were found in '{input_dir}'.")
+
+    loaded_pairs = [entry["pair"] for entry in loaded_entries]
+
+    # Guard against duplicate unordered pairs on the same chromosome.
+    seen_unordered = {}
+    for entry in loaded_entries:
+        key = tuple(sorted(entry["pair"]))
+        if key in seen_unordered:
+            raise ValueError(
+                f"Duplicate input files found for population pair {entry['pair']}: "
+                f"'{seen_unordered[key]}' and '{entry['path']}'."
+            )
+        seen_unordered[key] = entry["path"]
+
     if panel_was_declared:
-        verify_declared_panel_is_complete(population_sorter, pop_id_list)
+        resolved_populations = resolve_population_configuration(populations, [])
+    else:
+        inferred = infer_populations_from_pairs(loaded_pairs)
+        if (
+            len(inferred) == len(populations_1000genomes)
+            and set(inferred) == set(populations_1000genomes)
+        ):
+            resolved_populations = "1000Genomes"
+        else:
+            resolved_populations = inferred
 
+    population_sorter = (
+        populations_1000genomes if resolved_populations == "1000Genomes" else resolved_populations
+    )
 
-    # Validate the dimensions and variant_pos in each dataframe
-    df_shape = df_list[0].shape
-    variant_positions = df_list[0].variant_pos.values
+    if panel_was_declared:
+        verify_declared_panel_is_complete(population_sorter, loaded_pairs)
 
-    for i in range(len(df_list)):
-        if df_list[i].shape != df_shape:
-            raise ValueError(f"the shapes dont match in df {i}")
-        if not np.array_equal(df_list[i].variant_pos.values, variant_positions):
-            raise ValueError(f"the variant_positions dont match in df {i}")
+    # Validate variant position alignment across all loaded pair tables.
+    variant_positions = loaded_entries[0]["df"]["variant_pos"].values
+    identity_columns = ("REF", "ALT", "window_end")
+    identities = {}
+    for entry in loaded_entries:
+        segment = entry["df"]
+        if not np.array_equal(segment["variant_pos"].to_numpy(), variant_positions):
+            raise ValueError(f"Population pair tables have different ordered variant positions: {entry['path']}")
+        for column in identity_columns:
+            if column not in segment:
+                continue
+            values = segment[column].to_numpy()
+            if column in identities and not np.array_equal(identities[column], values):
+                raise ValueError(f"Population pair tables have different ordered {column} values: {entry['path']}")
+            identities[column] = values
 
-    # Select variant_pos and rank score column, then transpose each df
-    transp_list = []
-    rank_mode = normalize_rank_score_mode(rank_scores)
-
-    for df, pop_pair in zip(df_list, pop_id_list):
-        # Determine which columns to use based on rank_scores parameter
-        # Note: TSV column names contain "p_value" for backward compatibility
-        if rank_mode == "ascending":
-            score_column1 = "-log10_p_value_ascending"
-            score_column2 = "-log10_p_value_ascending"
-        
-        elif rank_mode == "descending":
-            score_column1 = "-log10_p_value_descending"
-            score_column2 = "-log10_p_value_descending"
-
-        elif rank_mode == "directional":
-            score_column1 = "-log10_p_value_descending"
-            score_column2 = "-log10_p_value_ascending"
-            
-        # Extract and transpose rank scores for pop1_pop2 (pop1 under selection)
-        left_df = df[["variant_pos", score_column1]].copy()
-        left_df.rename(columns={score_column1: pop_pair}, inplace=True)
-        left_df = left_df.set_index("variant_pos").T
-        transp_list.append(left_df)
-
-        # Extract and transpose rank scores for pop2_pop1 (pop2 under selection)
-        reverse_pop_pair = "_".join(pop_pair.split("_")[::-1])
-        right_df = df[["variant_pos", score_column2]].copy()
-        right_df.rename(columns={score_column2: reverse_pop_pair}, inplace=True)
-        right_df = right_df.set_index("variant_pos").T
-        transp_list.append(right_df)
-
-    # Concatenate all transposed DataFrames into a single DataFrame
-    concat_df = pd.concat(transp_list, ignore_index=False)
-    
-    # Validate that data was found in the requested region
-    if concat_df.empty or len(concat_df.columns) == 0:
+    if len(variant_positions) == 0:
+        if _first_file_range is None:
+            raise ValueError(f"No data found in the requested genomic region ({start:,} - {end:,}).")
         raise ValueError(
             f"No data found in the requested genomic region ({start:,} - {end:,}). "
             f"The data in '{input_dir}' contains positions from {_first_file_range[0]:,} to {_first_file_range[1]:,}. "
             f"Please specify a region that overlaps with this range using --start/--end."
         )
-    
+
+    pair_separator = _choose_pair_separator(population_sorter)
+    pop_order = {pop: idx for idx, pop in enumerate(population_sorter)}
+
+    ordered_rows = []
+    for entry in loaded_entries:
+        p1, p2 = entry["pair"]
+        df = entry["df"]
+        ordered_rows.append(((p1, p2), df[entry["score_col1"]].to_numpy()))
+        ordered_rows.append(((p2, p1), df[entry["score_col2"]].to_numpy()))
+
+    ordered_rows.sort(key=lambda item: (pop_order[item[0][0]], pop_order[item[0][1]]))
+
+    row_labels = [format_pair_label(p1, p2, separator=pair_separator) for (p1, p2), _ in ordered_rows]
+    label_to_pair = {
+        label: pair for label, (pair, _) in zip(row_labels, ordered_rows)
+    }
+    matrix = np.vstack([values for _, values in ordered_rows])
+    numeric_positions = pd.to_numeric(pd.Index(variant_positions))
+    concat_df = pd.DataFrame(matrix, index=row_labels, columns=numeric_positions)
+    concat_df.index.name = "pop_pairs"
+    repeated = np.flatnonzero(numeric_positions.duplicated(keep=False))
+    if repeated.size and {"REF", "ALT"} <= identities.keys():
+        marker_labels = {}
+        for j in repeated:
+            pos = int(numeric_positions[j])
+            marker_labels.setdefault(pos, []).append(f"{identities['REF'][j]}>{identities['ALT'][j]}")
+        concat_df.attrs["repeated_position_alleles"] = marker_labels
+
     # Get actual data range after filtering
     actual_start = int(concat_df.columns[0])
     actual_end = int(concat_df.columns[-1])
     num_variants = len(concat_df.columns)
-    
+
     logger.debug(f"{'─' * 60}")
     logger.debug("Region Selection Summary")
     logger.debug(f"{'─' * 60}")
     logger.debug(f"  Requested region:    {start:,} - {end:,}")
-    logger.debug(f"  Available data:      {_first_file_range[0]:,} - {_first_file_range[1]:,}")
+    if _first_file_range is not None:
+        logger.debug(f"  Available data:      {_first_file_range[0]:,} - {_first_file_range[1]:,}")
     logger.debug(f"  Selected region:     {actual_start:,} - {actual_end:,}")
     logger.debug(f"  Variants in region:  {num_variants:,}")
-    
+
     adjustments = []
-    if start < _first_file_range[0]:
-        adjustments.append(f"start adjusted from {start:,} to {actual_start:,} (requested start precedes available data)")
-    elif actual_start != start:
-        adjustments.append(f"start snapped to nearest variant at {actual_start:,}")
-    
-    if end > _first_file_range[1]:
-        adjustments.append(f"end adjusted from {end:,} to {actual_end:,} (requested end exceeds available data)")
-    elif actual_end != end:
-        adjustments.append(f"end snapped to nearest variant at {actual_end:,}")
-    
+    if _first_file_range is not None:
+        if start < _first_file_range[0]:
+            adjustments.append(
+                f"start adjusted from {start:,} to {actual_start:,} (requested start precedes available data)"
+            )
+        elif actual_start != start:
+            adjustments.append(f"start snapped to nearest variant at {actual_start:,}")
+
+        if end > _first_file_range[1]:
+            adjustments.append(
+                f"end adjusted from {end:,} to {actual_end:,} (requested end exceeds available data)"
+            )
+        elif actual_end != end:
+            adjustments.append(f"end snapped to nearest variant at {actual_end:,}")
+
     if adjustments:
-        logger.debug(f"  Note: Region boundaries adjusted to match available variant positions:")
+        logger.debug("  Note: Region boundaries adjusted to match available variant positions:")
         for adj in adjustments:
             logger.debug(f"    • {adj}")
     logger.debug(f"{'─' * 60}")
-    
-    pop_labels = concat_df.index.values
-    first_pop = [pop.split("_")[0] for pop in pop_labels]
-    second_pop = [pop.split("_")[1] for pop in pop_labels]
-    concat_df["first_pop"] = first_pop
-    concat_df["second_pop"] = second_pop
 
-    concat_df.first_pop = concat_df.first_pop.astype("category")
-    concat_df.first_pop = concat_df.first_pop.cat.set_categories(population_sorter)
-    concat_df.second_pop = concat_df.second_pop.astype("category")
-    concat_df.second_pop = concat_df.second_pop.cat.set_categories(population_sorter)
-
-    # Clean up the DataFrame
-    concat_df.sort_values(["first_pop", "second_pop"], inplace=True)
-    concat_df.drop(["first_pop", "second_pop"], axis=1, inplace=True)
-    # Adding the two sort-key columns above promoted the genomic-position column index to
-    # object dtype, and dropping them does not restore it. Restore a numeric index so that
-    # callers can slice a region by coordinate.
-    concat_df.columns = pd.to_numeric(concat_df.columns)
-    concat_df.index.name = "pop_pairs"
     concat_df.attrs["populations"] = tuple(population_sorter)
-    concat_df.attrs["population_mode"] = populations
+    concat_df.attrs["population_mode"] = resolved_populations
+    concat_df.attrs["pair_separator"] = pair_separator
+    concat_df.attrs["label_to_pair"] = label_to_pair
+    if len(seen_statistics) == 1:
+        concat_df.attrs["statistic"] = next(iter(seen_statistics))
+    if len(seen_chroms) == 1:
+        concat_df.attrs["chrom"] = next(iter(seen_chroms.values()))
+    if merged_superpopulations:
+        concat_df.attrs["superpopulations"] = merged_superpopulations
 
     return concat_df
 
-def summarize_by_superpopulation(input_df, populations="1000Genomes", agg_func='mean'):
+
+def summarize_by_superpopulation(
+    input_df,
+    populations="1000Genomes",
+    agg_func="mean",
+    superpopulations=None,
+):
     """
     Collapse population pair rows to superpopulation-level summaries.
-    
-    This function aggregates the data by superpopulation pairs, reducing the
-    number of rows from n*(n-1) population pairs to m*(m-1) superpopulation pairs,
-    where m is the number of superpopulations (5 for 1000 Genomes).
-    
+
+    Uses an explicit ``superpopulations`` mapping (``pop -> group`` or ``group -> pops``) when
+    supplied, falls back to sidecar-provided ``input_df.attrs['superpopulations']``, and retains
+    the canonical 1000 Genomes mapping for 1000 Genomes panels. Custom panels without a complete
+    mapping raise a clear ``ValueError``.
+
     Parameters
     ----------
     input_df : pandas.DataFrame
-        Input DataFrame with population pairs as rows (index format: "POP1_POP2").
+        Input DataFrame with population pairs as rows.
     populations : str or iterable, optional
-        Population set. Default "1000Genomes" uses the standard 26 populations.
+        Population set. Default "1000Genomes" uses the standard 26 populations when no explicit
+        mapping is supplied.
     agg_func : str or callable, optional
         Aggregation function: 'mean' (default), 'median', 'max', 'min', or callable.
-        
+    superpopulations : dict, optional
+        Explicit mapping from exact population ID to group name (or group name to population IDs).
+
     Returns
     -------
     pandas.DataFrame
         DataFrame with superpopulation pairs as rows, aggregated values as data.
     """
-    if populations != "1000Genomes":
-        raise ValueError("summarize_by_superpopulation currently only supports 1000Genomes populations")
-    
-    # Add superpopulation columns based on row index
+    known_pops = None
+    explicit_map = None
+    if superpopulations is not None:
+        explicit_map = _validate_superpopulation_mapping(
+            superpopulations, source_label="superpopulations argument"
+        )
+        known_pops = tuple(explicit_map.keys())
+    elif input_df.attrs.get("superpopulations"):
+        explicit_map = _validate_superpopulation_mapping(
+            input_df.attrs["superpopulations"], source_label="sidecar superpopulations"
+        )
+        known_pops = tuple(explicit_map.keys())
+    elif populations != "1000Genomes":
+        known_pops = tuple(populations)
+
+    row_pairs = resolve_row_pairs(input_df, known_populations=known_pops)
+    present_pops = list(dict.fromkeys(pop for pair in row_pairs for pop in pair))
+
+    if explicit_map is not None:
+        mapping = explicit_map
+        missing_pops = [pop for pop in present_pops if pop not in mapping]
+        if missing_pops:
+            raise ValueError(
+                f"Incomplete superpopulation mapping: missing group assignment(s) for "
+                f"{', '.join(missing_pops)}. Provide a complete mapping covering every population "
+                f"in the panel."
+            )
+    else:
+        if populations != "1000Genomes":
+            raise ValueError(
+                "Custom panel summaries require an explicit, complete superpopulation mapping. "
+                "Provide 'superpopulations' in pair sidecar JSON files, pass superpopulations=... "
+                "to summarize_by_superpopulation(), or pass --superpopulations on the CLI."
+            )
+        unknown_pops = [pop for pop in present_pops if pop not in pop_to_superpop]
+        if unknown_pops:
+            raise ValueError(
+                f"Cannot summarize non-1000 Genomes population(s) ({', '.join(unknown_pops)}) "
+                f"without an explicit superpopulation mapping. Provide 'superpopulations' in pair "
+                f"sidecar JSON files, pass superpopulations=..., or pass --superpopulations."
+            )
+        mapping = pop_to_superpop
+
     df = input_df.copy()
-    pop_pairs = df.index.tolist()
-    
-    superpop1 = []
-    superpop2 = []
-    for pair in pop_pairs:
-        p1, p2 = pair.split("_")
-        superpop1.append(pop_to_superpop.get(p1, "Unknown"))
-        superpop2.append(pop_to_superpop.get(p2, "Unknown"))
-    
-    df['superpop1'] = superpop1
-    df['superpop2'] = superpop2
-    
-    # Group by superpopulation pairs and aggregate
-    grouped = df.groupby(['superpop1', 'superpop2']).agg(agg_func)
-    
-    # Create new index in format "SUPERPOP1_SUPERPOP2"
-    grouped.index = [f"{sp1}_{sp2}" for sp1, sp2 in grouped.index]
+    df["superpop1"] = [mapping[p1] for p1, _ in row_pairs]
+    df["superpop2"] = [mapping[p2] for _, p2 in row_pairs]
+
+    grouped = df.groupby(["superpop1", "superpop2"]).agg(agg_func)
+    if pd.api.types.is_numeric_dtype(input_df.columns):
+        grouped.columns = pd.to_numeric(grouped.columns)
+    group_names = list(dict.fromkeys(sp for pair in grouped.index for sp in pair))
+    group_sep = _choose_pair_separator(group_names)
+
+    group_pairs = [(sp1, sp2) for sp1, sp2 in grouped.index]
+    group_labels = [format_pair_label(sp1, sp2, separator=group_sep) for sp1, sp2 in group_pairs]
+    grouped.index = group_labels
     grouped.index.name = "superpop_pairs"
-    
+    grouped.attrs["pair_separator"] = group_sep
+    grouped.attrs["label_to_pair"] = dict(zip(group_labels, group_pairs))
+    for key in ("statistic", "chrom", "repeated_position_alleles"):
+        if key in input_df.attrs:
+            grouped.attrs[key] = input_df.attrs[key]
+
     return grouped
 
 
@@ -460,9 +1068,9 @@ def extract_top_regions(input_df, n_top=100, window_size=10000, min_gap=5000):
         'n_variants' is retained as a duplicate of 'n_positions' for backwards
         compatibility.
     """
-    positions = input_df.columns.tolist()
+    positions = np.asarray(input_df.columns)
     position_scores = input_df.mean(axis=0)
-    sorted_positions = position_scores.sort_values(ascending=False)
+    sorted_positions = position_scores.dropna().sort_values(ascending=False)
 
     results = []
     used_windows = []
@@ -472,11 +1080,6 @@ def extract_top_regions(input_df, n_top=100, window_size=10000, min_gap=5000):
         window_start = pos - window_size // 2
         window_end = pos + window_size // 2
 
-        # Get positions within window
-        window_positions = [p for p in positions if window_start <= p <= window_end]
-        if not window_positions:
-            continue
-
         # Skip if this region overlaps or sits too close to an already-selected region
         if any(
             not (window_end + min_gap < used_start or window_start > used_end + min_gap)
@@ -485,7 +1088,8 @@ def extract_top_regions(input_df, n_top=100, window_size=10000, min_gap=5000):
             continue
 
         # Calculate statistics for this window (NaN-safe)
-        window_data = input_df[window_positions]
+        in_window = (positions >= window_start) & (positions <= window_end)
+        window_data = input_df.iloc[:, in_window]
         window_values = window_data.to_numpy(dtype=float)
         if np.isnan(window_values).all():
             continue
@@ -496,7 +1100,7 @@ def extract_top_regions(input_df, n_top=100, window_size=10000, min_gap=5000):
         pair_means = window_data.mean(axis=1)
         top_pair = pair_means.idxmax()
 
-        n_positions = len(window_positions)
+        n_positions = window_data.shape[1]
         results.append({
             'start': window_start,
             'end': window_end,
@@ -898,6 +1502,7 @@ def plot(
     dpi=400,
     rank_scores="directional",
     populations="1000Genomes",
+    chrom=None,
 ):
     """
     Generate and save an ExP heatmap from XP-EHH analysis results.
@@ -960,6 +1565,7 @@ def plot(
             end=end,
             populations=populations,
             rank_scores=rank_scores,
+            chrom=chrom,
         )
         resolved_populations = plot_input.attrs.get("population_mode", "1000Genomes")
 

@@ -1,6 +1,7 @@
 import click
+from exp_heatmap.vnext_cli import normalize_cmd, run_compute, run_normalize, scientific_options
 from exp_heatmap import __version__
-from exp_heatmap.logging import setup_logging, get_logger, get_log_file_path
+from exp_heatmap.logging import setup_logging, get_logger, _finalize_log_file
 
 CONTEXT_SETTINGS = dict(help_option_names=['-h', '--help'])
 RANK_SCORE_CHOICES = ['directional', '2-tailed', 'ascending', 'descending']
@@ -11,12 +12,6 @@ POPULATIONS_HELP = (
     'panel, so a compute directory missing whole populations fails instead of silently '
     'rendering a smaller heatmap. Omit to infer the panel from the compute-output filenames.'
 )
-
-
-def _finalize_log_file(logger):
-    log_file = get_log_file_path()
-    if log_file:
-        logger.info(f"Log file: {log_file}")
 
 
 def _parse_populations(populations):
@@ -38,6 +33,9 @@ def _parse_populations(populations):
 @click.version_option(__version__, '-v', '--version', prog_name='exp_heatmap')
 def cli():
     pass
+
+
+cli.add_command(normalize_cmd)
 
 
 @cli.command(name='filter-vcf', short_help='Keep only biallelic SNP records', context_settings=CONTEXT_SETTINGS)
@@ -107,8 +105,8 @@ def filter_vcf_cmd(input_vcf, output, chrom, start, end, no_log, verbose):
 @click.option('--dpi', type=int, default=400, show_default=True, help='DPI for saved static figures')
 @click.option('--no-log', is_flag=True, help='Disable logging to file')
 @click.option('--verbose', is_flag=True, help='Show detailed debug output in console')
-def full_cmd(vcf_file, panel_file, output, start, end, test, chunked, title, cmap, interactive, rank_scores, populations, max_columns, column_aggregation, dpi, no_log, verbose):
-    from exp_heatmap.compute import compute
+@scientific_options
+def full_cmd(vcf_file, panel_file, output, start, end, test, chunked, title, cmap, interactive, rank_scores, populations, max_columns, column_aggregation, dpi, no_log, verbose, **options):
     from exp_heatmap.interactive import plot_interactive
     from exp_heatmap.plot import plot
     from exp_heatmap.prepare import prepare
@@ -121,11 +119,15 @@ def full_cmd(vcf_file, panel_file, output, start, end, test, chunked, title, cma
 
     # Prepare
     zarr_dir = f"{output}_zarr"
-    prepare(vcf_file, zarr_dir)
+    prepare(vcf_file, zarr_dir, assembly=options.get("assembly"))
     
     # Compute
     compute_dir = f"{output}_compute"
-    compute(zarr_dir, panel_file, compute_dir, test, chunked)
+    run_compute(zarr_dir, panel_file, compute_dir, test, chunked, dict(options))
+    if not options["legacy"]:
+        normalized_dir = f"{output}_normalized"
+        run_normalize(compute_dir, normalized_dir)
+        compute_dir = normalized_dir
     
     # Plot
     plot_output = f"{output}_plot"
@@ -167,7 +169,8 @@ def full_cmd(vcf_file, panel_file, output, start, end, test, chunked, title, cma
 @click.option('-o', '--out', 'output', type=click.Path(), default='zarr_output', show_default=True, help='Directory for ZARR files')
 @click.option('--no-log', is_flag=True, help='Disable logging to file')
 @click.option('--verbose', is_flag=True, help='Show detailed debug output in console')
-def prepare_cmd(vcf_file, output, no_log, verbose):
+@click.option('--assembly', help='Record the genome assembly in the prepared Zarr.')
+def prepare_cmd(vcf_file, output, no_log, verbose, assembly):
     """
     <vcf_file>  PATH  Recoded VCF file
     """
@@ -177,7 +180,7 @@ def prepare_cmd(vcf_file, output, no_log, verbose):
     logger = get_logger(__name__)
     logger.info("Starting prepare command...")
     
-    prepare(vcf_file, output)
+    prepare(vcf_file, output, assembly=assembly)
     _finalize_log_file(logger)
 
 # compute command
@@ -189,18 +192,18 @@ def prepare_cmd(vcf_file, output, no_log, verbose):
 @click.option('-c', '--chunked', is_flag=True, help='Use chunked array to avoid memory exhaustion')
 @click.option('--no-log', is_flag=True, help='Disable logging to file')
 @click.option('--verbose', is_flag=True, help='Show detailed debug output in console')
-def compute_cmd(zarr_dir, panel_file, output, test, chunked, no_log, verbose):
+@scientific_options
+def compute_cmd(zarr_dir, panel_file, output, test, chunked, no_log, verbose, **options):
     """
     <zarr_dir>  PATH  Directory with ZARR files from 'exp_heatmap prepare'
     <panel_file>  PATH  Population panel file
     """
-    from exp_heatmap.compute import compute
 
     setup_logging("compute", log_to_file=not no_log, verbose=verbose)
     logger = get_logger(__name__)
     logger.info("Starting compute command...")
     
-    compute(zarr_dir, panel_file, output, test, chunked)
+    run_compute(zarr_dir, panel_file, output, test, chunked, options)
     _finalize_log_file(logger)
 
 # plot command
@@ -208,6 +211,7 @@ def compute_cmd(zarr_dir, panel_file, output, test, chunked, no_log, verbose):
 @click.argument('input_dir', type=click.Path(exists=True, file_okay=False), required=True, metavar='<input_dir>')
 @click.option('-s', '--start', type=int, required=True, help='Start position for the displayed region.')
 @click.option('-e', '--end', type=int, required=True, help='End position for the displayed region.')
+@click.option('--chrom', type=str, default=None, help='Chromosome to plot when inputs span multiple chromosomes')
 @click.option('-t', '--title', type=str, help='Title of the heatmap')
 @click.option('-o', '--out', 'output', type=click.Path(), default='ExP_heatmap', show_default=True, help='The output heatmap')
 @click.option('-c', '--cmap', type=str, default='Blues', show_default=True, help='Matplotlib colormap for heatmap visualization')
@@ -220,18 +224,19 @@ def compute_cmd(zarr_dir, panel_file, output, test, chunked, no_log, verbose):
 @click.option('--no-log', is_flag=True, help='Disable logging to file')
 @click.option('--verbose', is_flag=True, help='Show detailed debug output in console')
 
-def plot_cmd(input_dir, start, end, title, output, cmap, interactive, rank_scores, populations, max_columns, column_aggregation, dpi, no_log, verbose):
+def plot_cmd(input_dir, start, end, chrom, title, output, cmap, interactive, rank_scores, populations, max_columns, column_aggregation, dpi, no_log, verbose):
     from exp_heatmap.interactive import plot_interactive
     from exp_heatmap.plot import plot
 
     """
-    <input_dir>  PATH  Directory with TSV files from 'exp_heatmap compute'
+    <input_dir>  PATH  Directory with TSV files from 'exp_heatmap compute' or 'exp_heatmap normalize'
     """
     setup_logging("plot", log_to_file=not no_log, verbose=verbose)
     logger = get_logger(__name__)
     logger.info("Starting plot command...")
 
     population_selection = _parse_populations(populations)
+    chrom_kwargs = {"chrom": chrom} if chrom is not None else {}
 
     try:
         if interactive:
@@ -247,6 +252,7 @@ def plot_cmd(input_dir, start, end, title, output, cmap, interactive, rank_score
                 populations=population_selection,
                 colorscale=colorscale,
                 max_columns=max_columns,
+                **chrom_kwargs,
             )
         else:
             # Use static matplotlib visualization
@@ -262,6 +268,7 @@ def plot_cmd(input_dir, start, end, title, output, cmap, interactive, rank_score
                 dpi=dpi,
                 rank_scores=rank_scores,
                 populations=population_selection,
+                **chrom_kwargs,
             )
     except ValueError as error:
         raise click.ClickException(str(error)) from error
@@ -273,6 +280,8 @@ def plot_cmd(input_dir, start, end, title, output, cmap, interactive, rank_score
 @click.argument('input_dir', type=click.Path(exists=True, file_okay=False), required=True, metavar='<input_dir>')
 @click.option('-s', '--start', type=int, required=True, help='Start position for the displayed region.')
 @click.option('-e', '--end', type=int, required=True, help='End position for the displayed region.')
+@click.option('--chrom', type=str, default=None, help='Chromosome to summarize when inputs span multiple chromosomes')
+@click.option('--superpopulations', 'superpopulations_file', type=click.Path(exists=True, readable=True, dir_okay=False), default=None, help='Optional JSON map or panel TSV assigning each exact population ID to a superpopulation group')
 @click.option('-o', '--out', 'output', type=click.Path(), default='ExP_superpopulation_summary', show_default=True, help='Output prefix for summary files')
 @click.option('-t', '--title', type=str, help='Title for the summary view')
 @click.option('-c', '--cmap', type=str, default='Blues', show_default=True, help='Plotly colorscale for the interactive summary heatmap')
@@ -282,34 +291,44 @@ def plot_cmd(input_dir, start, end, title, output, cmap, interactive, rank_score
 @click.option('--no-plot', is_flag=True, help='Only write the collapsed TSV without generating an HTML view')
 @click.option('--no-log', is_flag=True, help='Disable logging to file')
 @click.option('--verbose', is_flag=True, help='Show detailed debug output in console')
-def summary_cmd(input_dir, start, end, output, title, cmap, rank_scores, agg_func, max_columns, no_plot, no_log, verbose):
-    from exp_heatmap.plot import create_plot_input, summarize_by_superpopulation
+def summary_cmd(input_dir, start, end, chrom, superpopulations_file, output, title, cmap, rank_scores, agg_func, max_columns, no_plot, no_log, verbose):
+    from exp_heatmap.plot import create_plot_input, load_superpopulation_mapping, summarize_by_superpopulation
     from exp_heatmap.interactive import plot_interactive_heatmap
 
     """
-    <input_dir>  PATH  Directory with TSV files from 'exp_heatmap compute'
+    <input_dir>  PATH  Directory with TSV files from 'exp_heatmap compute' or 'exp_heatmap normalize'
     """
     setup_logging("summary", log_to_file=not no_log, verbose=verbose)
     logger = get_logger(__name__)
     logger.info("Starting summary command...")
 
-    plot_input = create_plot_input(input_dir, start=start, end=end, rank_scores=rank_scores)
-    summary_df = summarize_by_superpopulation(plot_input, agg_func=agg_func)
-    summary_path = f"{output}.tsv"
-    summary_df.to_csv(summary_path, sep="\t")
-    logger.info(f"Superpopulation summary written to {summary_path}")
+    chrom_kwargs = {"chrom": chrom} if chrom is not None else {}
 
-    if not no_plot:
-        plot_interactive_heatmap(
-            summary_df,
-            start=int(summary_df.columns[0]),
-            end=int(summary_df.columns[-1]),
-            title=title or f"Superpopulation summary ({agg_func})",
-            output=output,
-            colorscale=cmap,
-            max_columns=max_columns,
-            show_superpop_annotations=False,
+    try:
+        plot_input = create_plot_input(
+            input_dir, start=start, end=end, rank_scores=rank_scores, **chrom_kwargs
         )
+        summary_kwargs = {"agg_func": agg_func}
+        if superpopulations_file is not None:
+            summary_kwargs["superpopulations"] = load_superpopulation_mapping(superpopulations_file)
+        summary_df = summarize_by_superpopulation(plot_input, **summary_kwargs)
+        summary_path = f"{output}.tsv"
+        summary_df.to_csv(summary_path, sep="\t")
+        logger.info(f"Superpopulation summary written to {summary_path}")
+
+        if not no_plot:
+            plot_interactive_heatmap(
+                summary_df,
+                start=int(summary_df.columns[0]),
+                end=int(summary_df.columns[-1]),
+                title=title or f"Superpopulation summary ({agg_func})",
+                output=output,
+                colorscale=cmap,
+                max_columns=max_columns,
+                show_superpop_annotations=False,
+            )
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
 
     _finalize_log_file(logger)
 
@@ -318,6 +337,7 @@ def summary_cmd(input_dir, start, end, output, title, cmap, rank_scores, agg_fun
 @click.argument('input_dir', type=click.Path(exists=True, file_okay=False), required=True, metavar='<input_dir>')
 @click.option('-s', '--start', type=int, required=True, help='Start position for the scanned region.')
 @click.option('-e', '--end', type=int, required=True, help='End position for the scanned region.')
+@click.option('--chrom', type=str, default=None, help='Chromosome to scan when inputs span multiple chromosomes')
 @click.option('-o', '--out', 'output', type=click.Path(), default='ExP_top_regions.tsv', show_default=True, help='Output TSV path')
 @click.option('--rank-scores', type=click.Choice(RANK_SCORE_CHOICES), default='directional', show_default=True, help='Rank-score mode to use before region extraction')
 @click.option('--n-top', type=int, default=100, show_default=True, help='Number of top regions to report')
@@ -325,25 +345,33 @@ def summary_cmd(input_dir, start, end, output, title, cmap, rank_scores, agg_fun
 @click.option('--min-gap', type=int, default=5000, show_default=True, help='Minimum spacing between reported centers')
 @click.option('--no-log', is_flag=True, help='Disable logging to file')
 @click.option('--verbose', is_flag=True, help='Show detailed debug output in console')
-def regions_cmd(input_dir, start, end, output, rank_scores, n_top, window_size, min_gap, no_log, verbose):
+def regions_cmd(input_dir, start, end, chrom, output, rank_scores, n_top, window_size, min_gap, no_log, verbose):
     from exp_heatmap.plot import create_plot_input, extract_top_regions
 
     """
-    <input_dir>  PATH  Directory with TSV files from 'exp_heatmap compute'
+    <input_dir>  PATH  Directory with TSV files from 'exp_heatmap compute' or 'exp_heatmap normalize'
     """
     setup_logging("regions", log_to_file=not no_log, verbose=verbose)
     logger = get_logger(__name__)
     logger.info("Starting regions command...")
 
-    plot_input = create_plot_input(input_dir, start=start, end=end, rank_scores=rank_scores)
-    top_regions = extract_top_regions(
-        plot_input,
-        n_top=n_top,
-        window_size=window_size,
-        min_gap=min_gap,
-    )
-    top_regions.to_csv(output, sep="\t", index=False)
-    logger.info(f"Top regions written to {output}")
+    chrom_kwargs = {"chrom": chrom} if chrom is not None else {}
+
+    try:
+        plot_input = create_plot_input(
+            input_dir, start=start, end=end, rank_scores=rank_scores, **chrom_kwargs
+        )
+        top_regions = extract_top_regions(
+            plot_input,
+            n_top=n_top,
+            window_size=window_size,
+            min_gap=min_gap,
+        )
+        top_regions.to_csv(output, sep="\t", index=False)
+        logger.info(f"Top regions written to {output}")
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
+
     _finalize_log_file(logger)
 
 
@@ -351,6 +379,7 @@ def regions_cmd(input_dir, start, end, output, rank_scores, n_top, window_size, 
 @click.argument('input_dir', type=click.Path(exists=True, file_okay=False), required=True, metavar='<input_dir>')
 @click.option('-s', '--start', type=int, required=True, help='Start position for the displayed region.')
 @click.option('-e', '--end', type=int, required=True, help='End position for the displayed region.')
+@click.option('--chrom', type=str, default=None, help='Chromosome to display when inputs span multiple chromosomes')
 @click.option('-p', '--population', 'focus_population', type=str, required=True, help='Population code to focus on')
 @click.option('-o', '--out', 'output', type=click.Path(), default='ExP_population_focus', show_default=True, help='Output HTML prefix')
 @click.option('-t', '--title', type=str, help='Title of the focus view')
@@ -359,28 +388,35 @@ def regions_cmd(input_dir, start, end, output, rank_scores, n_top, window_size, 
 @click.option('--max-columns', type=int, help='Maximum rendered columns for wide focus views')
 @click.option('--no-log', is_flag=True, help='Disable logging to file')
 @click.option('--verbose', is_flag=True, help='Show detailed debug output in console')
-def focus_cmd(input_dir, start, end, focus_population, output, title, cmap, rank_scores, max_columns, no_log, verbose):
+def focus_cmd(input_dir, start, end, chrom, focus_population, output, title, cmap, rank_scores, max_columns, no_log, verbose):
     from exp_heatmap.interactive import create_population_focus_view
     from exp_heatmap.plot import create_plot_input
 
     """
-    <input_dir>  PATH  Directory with TSV files from 'exp_heatmap compute'
+    <input_dir>  PATH  Directory with TSV files from 'exp_heatmap compute' or 'exp_heatmap normalize'
     """
     setup_logging("focus", log_to_file=not no_log, verbose=verbose)
     logger = get_logger(__name__)
     logger.info("Starting focus command...")
 
-    plot_input = create_plot_input(input_dir, start=start, end=end, rank_scores=rank_scores)
-    create_population_focus_view(
-        plot_input,
-        focus_population=focus_population,
-        start=int(plot_input.columns[0]),
-        end=int(plot_input.columns[-1]),
-        title=title,
-        output=output,
-        colorscale=cmap,
-        max_columns=max_columns,
-    )
+    chrom_kwargs = {"chrom": chrom} if chrom is not None else {}
+
+    try:
+        plot_input = create_plot_input(
+            input_dir, start=start, end=end, rank_scores=rank_scores, **chrom_kwargs
+        )
+        create_population_focus_view(
+            plot_input,
+            focus_population=focus_population,
+            start=int(plot_input.columns[0]),
+            end=int(plot_input.columns[-1]),
+            title=title,
+            output=output,
+            colorscale=cmap,
+            max_columns=max_columns,
+        )
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
 
     _finalize_log_file(logger)
 
@@ -391,6 +427,7 @@ def focus_cmd(input_dir, start, end, focus_population, output, title, cmap, rank
 @click.option('--end-1', type=int, required=True, help='End position of the first region')
 @click.option('--start-2', type=int, required=True, help='Start position of the second region')
 @click.option('--end-2', type=int, required=True, help='End position of the second region')
+@click.option('--chrom', type=str, default=None, help='Chromosome to compare when inputs span multiple chromosomes')
 @click.option('-o', '--out', 'output', type=click.Path(), default='ExP_comparison', show_default=True, help='Output HTML prefix')
 @click.option('-t', '--title', type=str, help='Title of the comparison view')
 @click.option('-c', '--cmap', type=str, default='Blues', show_default=True, help='Plotly colorscale for the interactive heatmap')
@@ -398,12 +435,12 @@ def focus_cmd(input_dir, start, end, focus_population, output, title, cmap, rank
 @click.option('--max-columns', type=int, help='Maximum rendered columns per region in the comparison view')
 @click.option('--no-log', is_flag=True, help='Disable logging to file')
 @click.option('--verbose', is_flag=True, help='Show detailed debug output in console')
-def compare_cmd(input_dir, start_1, end_1, start_2, end_2, output, title, cmap, rank_scores, max_columns, no_log, verbose):
+def compare_cmd(input_dir, start_1, end_1, start_2, end_2, chrom, output, title, cmap, rank_scores, max_columns, no_log, verbose):
     from exp_heatmap.interactive import create_comparison_view
     from exp_heatmap.plot import create_plot_input
 
     """
-    <input_dir>  PATH  Directory with TSV files from 'exp_heatmap compute'
+    <input_dir>  PATH  Directory with TSV files from 'exp_heatmap compute' or 'exp_heatmap normalize'
     """
     setup_logging("compare", log_to_file=not no_log, verbose=verbose)
     logger = get_logger(__name__)
@@ -411,16 +448,23 @@ def compare_cmd(input_dir, start_1, end_1, start_2, end_2, output, title, cmap, 
 
     start = min(start_1, start_2)
     end = max(end_1, end_2)
-    plot_input = create_plot_input(input_dir, start=start, end=end, rank_scores=rank_scores)
-    create_comparison_view(
-        plot_input,
-        region1=(start_1, end_1),
-        region2=(start_2, end_2),
-        title=title,
-        output=output,
-        colorscale=cmap,
-        max_columns=max_columns,
-    )
+    chrom_kwargs = {"chrom": chrom} if chrom is not None else {}
+
+    try:
+        plot_input = create_plot_input(
+            input_dir, start=start, end=end, rank_scores=rank_scores, **chrom_kwargs
+        )
+        create_comparison_view(
+            plot_input,
+            region1=(start_1, end_1),
+            region2=(start_2, end_2),
+            title=title,
+            output=output,
+            colorscale=cmap,
+            max_columns=max_columns,
+        )
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
 
     _finalize_log_file(logger)
 

@@ -1,0 +1,199 @@
+{
+  "published_member_sha256": "87dfd70cb0fcf787102ce982b8eb5c2b89b6692542adae65bbc9d1d29f6df77b",
+  "tagged_tsv_sha256": "67cbf1bc5358c4f9fb9e2793fda751bb8986c373918198dd1afcebf1125358fb",
+  "published_label": "chr2_recoded",
+  "tagged_label": "chr2",
+  "published_rows": 588621,
+  "tagged_rows": 586958,
+  "published_range": [
+    76417,
+    243095021
+  ],
+  "tagged_range": [
+    10554,
+    243185846
+  ],
+  "published_only_positions": 2727,
+  "tagged_only_positions": 1064,
+  "overlapping_positions": 585894,
+  "overlap_excluded_for_ambiguous_source_pos": 0,
+  "repeated_coordinates_in_complete_biallelic_source": [
+    45196506,
+    45196511,
+    120752619,
+    155478334,
+    201191625
+  ],
+  "tagged_only_finite_raw": 528,
+  "tagged_only_nan_raw": 536,
+  "published_nan_raw": 0,
+  "tagged_nan_raw": 536,
+  "shared_position_sha256_little_endian_i64": "1ee31876e8fd2dfb7f0dec4f6596c03b80ae262a9e3318be680e8ff830c292fc",
+  "archive_only_against_original_vcf": {
+    "all_matched_exactly_one_source_record": true,
+    "record_categories": {
+      "3 alleles, single-base=True": 2719,
+      "4 alleles, single-base=True": 8
+    },
+    "first_alt_af_gt_005": 2727,
+    "archive_only_present_in_biallelic_prepared_input": 0,
+    "first_three_examples": [
+      {
+        "position": 130618,
+        "REF": "G",
+        "ALT": [
+          "C",
+          "T"
+        ],
+        "AF": [
+          0.7655749917030334,
+          0.002196490066125989
+        ]
+      },
+      {
+        "position": 163994,
+        "REF": "G",
+        "ALT": [
+          "A",
+          "C"
+        ],
+        "AF": [
+          0.24960100650787354,
+          0.001797119970433414
+        ]
+      },
+      {
+        "position": 217334,
+        "REF": "G",
+        "ALT": [
+          "C",
+          "T"
+        ],
+        "AF": [
+          0.25998398661613464,
+          0.000399360986193642
+        ]
+      }
+    ],
+    "vcf_sha256": "537f740d03c872933310523d8b06e896ef166b70d546b2cfeab1ceee0bc566dd"
+  },
+  "stored_values_at_unambiguous_shared_positions": {
+    "xpehh": {
+      "both_finite": 585894,
+      "finite_exact": 212128,
+      "finite_abs_difference_le_1e-12": 228747,
+      "finite_median_absolute_difference": 9.789005940263884e-05,
+      "finite_maximum_absolute_difference": 1.228809242591805,
+      "nan_mask_disagreements": 0,
+      "posinf_mask_disagreements": 0,
+      "neginf_mask_disagreements": 0
+    },
+    "-log10_p_value_ascending": {
+      "both_finite": 585894,
+      "finite_exact": 96774,
+      "finite_abs_difference_le_1e-12": 96774,
+      "finite_median_absolute_difference": 0.0019999999999998908,
+      "finite_maximum_absolute_difference": 0.867,
+      "nan_mask_disagreements": 0,
+      "posinf_mask_disagreements": 0,
+      "neginf_mask_disagreements": 0
+    },
+    "-log10_p_value_descending": {
+      "both_finite": 585894,
+      "finite_exact": 224876,
+      "finite_abs_difference_le_1e-12": 224876,
+      "finite_median_absolute_difference": 0.0010000000000000009,
+      "finite_maximum_absolute_difference": 1.063,
+      "nan_mask_disagreements": 0,
+      "posinf_mask_disagreements": 0,
+      "neginf_mask_disagreements": 0
+    }
+  },
+  "historical_full_grid_denominator_prediction": {
+    "-log10_p_value_ascending": {
+      "both_finite": 585894,
+      "finite_exact": 169642,
+      "finite_abs_difference_le_1e-12": 169642,
+      "finite_median_absolute_difference": 0.0010000000000000009,
+      "finite_maximum_absolute_difference": 0.867,
+      "nan_mask_disagreements": 0,
+      "posinf_mask_disagreements": 0,
+      "neginf_mask_disagreements": 0
+    },
+    "-log10_p_value_descending": {
+      "both_finite": 585894,
+      "finite_exact": 165720,
+      "finite_abs_difference_le_1e-12": 165720,
+      "finite_median_absolute_difference": 0.0010000000000000009,
+      "finite_maximum_absolute_difference": 1.063,
+      "nan_mask_disagreements": 0,
+      "posinf_mask_disagreements": 0,
+      "neginf_mask_disagreements": 0
+    }
+  },
+  "lct_display_region": {
+    "bounds": [
+      136108646,
+      137108646
+    ],
+    "published_rows": 1948,
+    "tagged_rows": 1935,
+    "unambiguous_shared": 1935,
+    "raw": {
+      "both_finite": 1935,
+      "finite_exact": 320,
+      "finite_abs_difference_le_1e-12": 454,
+      "finite_median_absolute_difference": 0.0025159529279363824,
+      "finite_maximum_absolute_difference": 0.14129919775081845,
+      "nan_mask_disagreements": 0,
+      "posinf_mask_disagreements": 0,
+      "neginf_mask_disagreements": 0
+    }
+  },
+  "july_2025_pair_reconstruction": {
+    "candidate_commit": "54b014f853397a118690af812dd9945374717923",
+    "full_retained_grid": 589688,
+    "grid_entries_with_more_than_one_alt": 2730,
+    "full_grid_ordered_pos_sha256_i64_le": "74f905a2affea43fa815c884ead1e7a6c2443d57530b9f93dd1304b0dcbfc868",
+    "historical_pair_output_rows": 589154,
+    "full_grid_minus_pair_only_saved_rows": 534,
+    "archive_only_positions": 0,
+    "pair_only_finite_rows_absent_from_archive": 533,
+    "shared_rows": 588621,
+    "stored_fields": {
+      "xpehh": {
+        "both_finite": 588621,
+        "finite_exact": 587589,
+        "finite_abs_difference_le_1e-12": 588621,
+        "finite_median_absolute_difference": 0.0,
+        "finite_maximum_absolute_difference": 4.440892098500626e-16,
+        "nan_mask_disagreements": 0,
+        "posinf_mask_disagreements": 0,
+        "neginf_mask_disagreements": 0
+      },
+      "-log10_p_value_ascending": {
+        "both_finite": 588621,
+        "finite_exact": 588621,
+        "finite_abs_difference_le_1e-12": 588621,
+        "finite_median_absolute_difference": 0.0,
+        "finite_maximum_absolute_difference": 0.0,
+        "nan_mask_disagreements": 0,
+        "posinf_mask_disagreements": 0,
+        "neginf_mask_disagreements": 0
+      },
+      "-log10_p_value_descending": {
+        "both_finite": 588621,
+        "finite_exact": 588621,
+        "finite_abs_difference_le_1e-12": 588621,
+        "finite_median_absolute_difference": 0.0,
+        "finite_maximum_absolute_difference": 0.0,
+        "nan_mask_disagreements": 0,
+        "posinf_mask_disagreements": 0,
+        "neginf_mask_disagreements": 0
+      }
+    },
+    "historical_pair_tsv_sha256": "d70353b5b1bd9673aed0531390186ea8b13be6145ae1149b21452e2e75562574",
+    "historical_tsv_restricted_to_archive_positions_sha256": "5e8ed3ca92b389bcd3eec5ec1fdbcd974bc94edcc5b5dd3b28f100ba1c5a8642",
+    "archive_bytes_equal_after_position_projection": false
+  }
+}

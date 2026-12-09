@@ -5,6 +5,25 @@ All notable changes to ExP Heatmap are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+The `vNext` branch identifies itself as `1.4.0.dev0`. For an existing pipeline, insert `normalize` between `compute` and `plot`. Pass all intended chromosome directories to the same normalization call. [Migration example and TSV columns](README.md#vnext-development-workflow)
+
+### Added
+
+- Pair TSVs carry chromosome, alleles, population IDs and a status code. Each file has a JSON sidecar. An inventory indexes the outputs, and `population-counts.npz` records ALT counts, called allele counts and usable haplotypes for each population.
+- Select a marker grid using pooled MAF, per-population MAF or per-population MAC. XP-EHH also accepts a genetic map, accessibility intervals and gap settings.
+
+### Changed
+
+- `compute` writes raw values. `normalize` pools finite, eligible observations by pair and statistic and writes full-precision rank scores for both tails and a descriptive z-score. `compute --legacy` reproduces the v1.3.2 numerical behavior in the new schema. Existing v1.3.2 TSVs can still be plotted directly.
+
+### Fixed
+
+- An unexpected compute or normalization error now leaves a traceback and a run-specific failure report beside the output directory when writable. A failed stage can be retried at the same path. Recoverable arithmetic errors identify the affected pair in the log.
+- Hudson FST marks a zero denominator as undefined and supports keeping or clipping negative estimates. ΔTajima’s D returns raw differences for complete SNP-count windows and records both endpoints.
+- Plotting uses explicit pair identities for custom population labels and distinguishes alleles at the same coordinate. The default normalized FST heatmap shows the upper tail in both directions.
+
 ## [1.3.2] - 2026-07-31
 
 ### Added
@@ -185,6 +204,7 @@ Their contents are not reconstructed here, because the git tags do not delimit t
 A prototype, v0.9.0, was disseminated separately as a public software resource and is not
 covered here.
 
+[Unreleased]: https://github.com/bioinfocz/exp_heatmap/compare/v1.3.2...vNext
 [1.3.2]: https://github.com/bioinfocz/exp_heatmap/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/bioinfocz/exp_heatmap/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/bioinfocz/exp_heatmap/releases/tag/v1.3.0

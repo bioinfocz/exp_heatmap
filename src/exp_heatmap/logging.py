@@ -21,6 +21,7 @@ import logging
 import os
 from datetime import datetime
 from typing import Optional
+from uuid import uuid4
 
 LOGGER_NAME = "exp_heatmap"
 
@@ -61,7 +62,11 @@ def setup_logging(
     global _logging_initialized, _log_file_path
     
     logger = logging.getLogger(LOGGER_NAME)
+    for handler in logger.handlers:
+        if isinstance(handler, logging.FileHandler) and handler.baseFilename == _log_file_path:
+            handler.close()
     logger.handlers.clear()
+    _log_file_path = None
     logger.setLevel(logging.DEBUG)
     
     # Create formatters
@@ -80,16 +85,19 @@ def setup_logging(
     logger.addHandler(console_handler)
     
     if log_to_file:
-        os.makedirs(log_dir, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        log_filename = f"exp_heatmap_{command_name}_{timestamp}.log"
-        _log_file_path = os.path.join(log_dir, log_filename)
-        
-        file_handler = logging.FileHandler(_log_file_path, mode='w')
-        file_handler.setLevel(logging.DEBUG)
-        file_handler.setFormatter(file_formatter)
-        logger.addHandler(file_handler)
-    
+        log_filename = f"exp_heatmap_{command_name}_{timestamp}_{uuid4().hex}.log"
+        try:
+            os.makedirs(log_dir, exist_ok=True)
+            file_handler = logging.FileHandler(os.path.join(log_dir, log_filename), mode='x', encoding='utf-8')
+        except OSError as exc:
+            logger.warning("Could not open the text log: %s", exc)
+        else:
+            file_handler.setLevel(logging.DEBUG)
+            file_handler.setFormatter(file_formatter)
+            logger.addHandler(file_handler)
+            _log_file_path = file_handler.baseFilename
+
     _logging_initialized = True
     
     # Log initial setup info
@@ -148,6 +156,12 @@ def get_log_file_path() -> Optional[str]:
         Path to the log file, or None if file logging is not enabled.
     """
     return _log_file_path
+
+
+def _finalize_log_file(logger):
+    log_file = get_log_file_path()
+    if log_file:
+        logger.info(f"Log file: {log_file}")
 
 
 def set_console_level(level: int) -> None:
