@@ -17,31 +17,56 @@ ExP Heatmap is designed for visualizing cross-population selection signals, diff
 
 **Developed by the [Laboratory of Genomics and Bioinformatics](https://www.img.cas.cz/group/michal-kolar/), Institute of Molecular Genetics of the Academy of Sciences of the Czech Republic**
 
+## Table of Contents
+
+- [vNext development workflow](#vnext-development-workflow) · [TSV columns and provenance](#vnext-output-files) · [Top hits with z-scores](#top-hits-with-z-scores)
+- [Published v1.3.2 guide](#published-v132-guide)
+  - [Installation](#installation) · [Quick Start](#quick-start) · [Usage](#usage) · [Pipeline Overview](#pipeline-overview) · [Command-Line Interface](#command-line-interface) · [Python Package](#python-package)
+  - [Reproducibility](#reproducibility) · [Input File Formats](#input-file-formats) · [Output File Formats](#output-file-formats) · [Advanced Features](#advanced-features)
+  - [Workflow Examples](#workflow-examples) · [Gallery](#gallery) · [Statistical Methodology](#statistical-methodology) · [Benchmarks](#benchmarks) · [Validation on Public Data](#validation-on-public-data)
+  - [1000 Genomes Population Reference](#1000-genomes-population-reference) · [Troubleshooting](#troubleshooting) · [Contributing](#contributing) · [License](#license)
+
 ## vNext development workflow
 
-The published analysis uses `v1.3.2` (`433c3c7`). Install that exact tag with `python -m pip install 'git+https://github.com/bioinfocz/exp_heatmap.git@v1.3.2'`. The archived release instructions and original TSV specification are in the [tagged README](https://github.com/bioinfocz/exp_heatmap/blob/v1.3.2/README.md).
+Install the development version (`1.4.0.dev0`) with `python -m pip install 'git+https://github.com/bioinfocz/exp_heatmap.git@vNext'`, or run `python -m pip install -e .` inside a `vNext` checkout. For the published software, use the [v1.3.2 installation instructions](#installation).
 
-For the Step 2 development branch, check out `vNext` and install the checkout with `python -m pip install -e .`. The commands below compute raw ordered-pair values on chromosome shards, pool their finite observations and plot an interval with that background. Use phased biallelic SNP input for XP-EHH and XP-nSL. Supply a tab-separated panel with `sample`, `pop` and optionally `super_pop`. Adjust the assembly, chromosomes and sample panel for your own release.
+Run `compute` once per chromosome, then pass the raw directories to one `normalize` call. The plot uses scores from the combined background. This XP-EHH example takes one phased biallelic SNP VCF per chromosome and a tab-separated panel with `sample`, `pop` and optionally `super_pop`. XP-nSL also requires phased input.
 
 ```sh
-exp_heatmap prepare chr1.snps.vcf.gz -o chr1.zarr
-exp_heatmap prepare chr2.snps.vcf.gz -o chr2.zarr
-exp_heatmap compute chr1.zarr panel.tsv --assembly GRCh37 -t xpehh --grid-rule uniform_maf --threshold 0.05 -o raw/chr1
-exp_heatmap compute chr2.zarr panel.tsv --assembly GRCh37 -t xpehh --grid-rule uniform_maf --threshold 0.05 -o raw/chr2
+exp_heatmap prepare chr1.snps.vcf.gz --assembly GRCh37 -o chr1.zarr
+exp_heatmap prepare chr2.snps.vcf.gz --assembly GRCh37 -o chr2.zarr
+exp_heatmap compute chr1.zarr panel.tsv -t xpehh --grid-rule uniform_maf --threshold 0.05 -o raw/chr1
+exp_heatmap compute chr2.zarr panel.tsv -t xpehh --grid-rule uniform_maf --threshold 0.05 -o raw/chr2
 exp_heatmap normalize raw/chr1 raw/chr2 -o normalized
 exp_heatmap plot normalized/chr2 -s 135900000 -e 136100000 -o region
 ```
 
-This example declares a two-chromosome background. Supply all intended autosomes for genome-wide ranks. A single-chromosome `normalize` writes the plot-ready files directly under its output. `full` runs the stages on one input chromosome with that chromosome as its background. A new or empty directory is required for each prepare, compute and normalize output. Supply `--assembly` at prepare time to carry the genome build into subsequent computations. With Docker Desktop on macOS, use internal APFS or a Docker volume for the temporary Zarr.
+This example pools two chromosomes. Supply all intended autosomes for genome-wide scores. With one chromosome and one statistic, `normalize` writes the plot-ready files directly in its output directory. With multiple statistics, look under `stat-<statistic>/` first. The `full` command uses its single input chromosome as the background. Choose a new or empty directory for each prepare, compute and normalize output. With Docker Desktop on macOS, use internal APFS or a Docker volume for the temporary Zarr.
 
 Python callers can import `compute` from `exp_heatmap.compute` and `normalize` from `exp_heatmap.normalize`. For example, `compute("chr2.zarr", "panel.tsv", "raw/chr2", test="xpehh", assembly="GRCh37")` writes the same raw schema as the CLI. Supply `metadata` in Python or `--provenance` on the CLI for the cohort release, QC policy and research question. These fields require knowledge of the study.
 
 - **Inputs and grids.** Corrected computation matches samples by ID and computes folded MAF/MAC from the manifest individuals. `uniform_maf` applies pooled MAF `>` the threshold, `union_maf` applies the same test in any eligible population, and `union_mac` requires local MAC `>=` the requested count. Each selected grid reaches the statistic itself. `legacy_alt_af` uses `INFO/AF` when available. The cutoff and `--min-haplotypes` are per invocation. Both XP statistics default to pooled folded MAF `>0.05` for illustration. Corrected ΔTajima’s D uses all biallelic input SNPs and records complete nonoverlapping window spans. Hudson FST defaults to that same unfiltered grid and keeps negative estimates. The authors select the scientific settings for each cohort. [Decisions for Step 3](docs/step2-decisions.md)
 - **XP-EHH settings.** `--map-pos` reads a tab-separated `CHROM`, `POS`, `cM` map and interpolates between bracketing positions. `--is-accessible` reads accessible intervals in BED coordinates (zero-based, half-open). Declare `--min-ehh`, `--gap-scale`, `--max-gap` and `--include-edges` as appropriate. When pooling chromosomes, pass the same chromosome-labelled map and BED files to each shard so their content checksums agree. For an accessibility mask, the backend uses accessible bases for gap scaling and still applies the physical maximum gap. Phasing comes from the source VCF. A prepared Zarr GT array contains allele slots and cannot establish the phase of a heterozygote from those slots alone.
-- **Saved outputs.** `pair-0001.tsv` and adjacent JSON hold the statistic and the identities of both populations. `status_code` is a numeric uint8 code whose legend and counts are in the sidecar. `population-counts.npz` stores per-site ALT `AC`, called `AN` and `usable_haps` with explicit site and population axes. For phased calls, usable haplotypes count called copies at the focal site. `inventory.tsv` is generated from the sidecars. The site checksum covers the assembly and ordered `CHROM`, `POS`, `REF`, `ALT` tuples. The provenance JSON can supply `dataset`, `dataset_release`, `individual_manifest_version`, `qc_policy`, `relatedness_policy`, `population_label_source`, `input_checksums`, `question`, and a `seed` with its exact `seed_expression`. The software records source and selected-input digests plus runtime settings. [Example provenance and commands](scripts/validation/step2_run.py)
-- **Normalization.** `empirical_rank_score` gives `−log10(rank/n)` in each tail using minimum competition ranks. `genome_wide_zscore` uses the background mean and population standard deviation (`ddof=0`). Only finite, status-OK observations contribute. Ties share the smaller rank. A constant background has undefined z-scores. Files retain the raw statistic, full-precision scores, declared chromosomes and denominator. Repeat `--method` to select transforms. Corrected Hudson FST uses the high tail in both directions in the default heatmap because the statistic is symmetric. The explicit `ascending` and `descending` views select the named tail. Legacy `-log10_p_value_*` tables remain readable. `compute --legacy` uses v1.3.2’s filter, normalization, rounding and missing-value behavior on the original sample-ordered panel with its `super_pop` column and writes those results with explicit names and provenance. [Numerical validation](docs/validation/step2-gates.md)
 
-The authoritative parameters for each file are in its adjacent JSON. The top-level `inventory.tsv` links to those files and gives the eight run-wide status counts in `run_status_counts`. Read that field once. Each listed pair/statistic/site or window contributes one observation, and every inventory row displays the same total.
+### vNext output files
+
+Find the population pair and statistic in `inventory.tsv`. Each row links to a pair TSV and its JSON sidecar. The following columns apply to the default corrected workflow.
+
+| Written by | Columns | Meaning |
+| --- | --- | --- |
+| `compute` | `CHROM`, `variant_pos`, `REF`, `ALT` | Chromosome, 1-based position and alleles. Keep the alleles in the site key because a position can occur more than once. |
+| `compute` | `population_a`, `population_b`, the statistic column, `status_code` | Ordered populations, raw value (e.g. `xpehh`) and numeric status. Code 0 identifies eligible rows. The sidecar defines all eight codes. |
+| `compute` for ΔTajima’s D | `window_start`, `window_end` | First and last SNP positions in the window, inclusive. The site columns identify the first SNP. |
+| `normalize` | `-log10_rank_score_ascending`, `-log10_rank_score_descending` | Full-precision lower- and upper-tail scores. Each is `−log10(rank/n)` within the finite, status-OK background for that pair and statistic. Ties share the smaller rank. |
+| `normalize` | `genome_wide_zscore` | Standardized raw value over the same supplied chromosomes (`ddof=0`). A constant background gives an undefined z-score. |
+
+`normalize` retains the raw columns and adds both transforms by default. Use `--method` to select a transform. The normalized sidecar records the chromosomes and denominator. Heatmaps use rank scores. For symmetric Hudson FST, the default view shows the upper tail in both directions. The explicit `ascending` and `descending` views select the corresponding tail. Historical `-log10_p_value_*` tables can be plotted directly. To reproduce the tagged filter, ranks, rounding and missing-value behavior in the new schema, use `compute --legacy` with the original sample-ordered panel and its `super_pop` column. [Numerical validation](docs/validation/step2-gates.md)
+
+The sidecar records the scientific settings, input digests and run metadata. Its `grid_checksum` covers the assembly and ordered chromosome, position, REF and ALT values. The `population-counts.npz` written by `compute` stores ALT `AC`, called `AN` and `usable_haps` by site and population. For phased calls, `usable_haps` counts called copies at the focal site. Read the inventory’s `run_status_counts` once. Every row repeats the same totals across all observations in that inventory.
+
+The optional provenance JSON accepts `dataset`, `dataset_release`, `individual_manifest_version`, `qc_policy`, `relatedness_policy`, `population_label_source`, `input_checksums`, `question`, and a `seed` with its exact `seed_expression`. [Example provenance and commands](scripts/validation/step2_run.py)
+
+### Top hits with z-scores
 
 To inspect the ten highest XP-EHH hits on chromosome 2 with z-scores from the full supplied background, open that chromosome's normalized file for the pair of interest. The example uses the descending tail and keeps ties for tenth place. The same file has the ascending tail for evidence in the other direction.
 
@@ -54,9 +79,9 @@ hits = scores.loc[scores["status_code"].eq(0)].nlargest(10, tail, keep="all")
 print(hits[["CHROM", "variant_pos", "REF", "ALT", "xpehh", tail, "genome_wide_zscore"]])
 ```
 
-### Published v1.3.2 guide
+## Published v1.3.2 guide
 
-Use the `v1.3.2` checkout for the historical commands, examples and manuscript benchmark scripts below. Use the commands above and the [Step 2 benchmark](docs/validation/step2-benchmark.md) for vNext.
+The sections below document the published software at `v1.3.2` (`433c3c7`), its examples and manuscript benchmarks. For the development branch, see the [vNext workflow](#vnext-development-workflow) and [Step 2 benchmark](docs/validation/step2-benchmark.md). The original guide is preserved in the [tagged README](https://github.com/bioinfocz/exp_heatmap/blob/v1.3.2/README.md).
 
 ## Features
 
@@ -69,28 +94,6 @@ Use the `v1.3.2` checkout for the historical commands, examples and manuscript b
 - **Interactive HTML**: Plotly-based zoom, pan, hover, region comparison, and population-focused views
 - **Reproducibility scaffolding**: Conda environment, Docker image, and CI-tested pytest suite
 - **Benchmark harness**: Scripts for local display, full-pipeline, and population-scaling benchmarks
-
-## Table of Contents
-
-- [Installation](#installation)
-- [Quick Start](#quick-start)
-- [Usage](#usage)
-  - [Pipeline Overview](#pipeline-overview)
-  - [Command-Line Interface](#command-line-interface)
-  - [Python Package](#python-package)
-- [Reproducibility](#reproducibility)
-- [Input File Formats](#input-file-formats)
-- [Output File Formats](#output-file-formats)
-- [Advanced Features](#advanced-features)
-- [Workflow Examples](#workflow-examples)
-- [Gallery](#gallery)
-- [Statistical Methodology](#statistical-methodology)
-- [Benchmarks](#benchmarks)
-- [Validation on Public Data](#validation-on-public-data)
-- [1000 Genomes Population Reference](#1000-genomes-population-reference)
-- [Troubleshooting](#troubleshooting)
-- [Contributing](#contributing)
-- [License](#license)
 
 ## Installation
 
@@ -125,13 +128,13 @@ ExP Heatmap requires the following Python packages (automatically installed):
 ### Install from PyPI
 
 ```bash
-pip install exp_heatmap
+python -m pip install 'exp-heatmap==1.3.2'
 ```
 
-### Install from GitHub (latest version)
+### Install from the v1.3.2 GitHub tag
 
 ```bash
-pip install git+https://github.com/bioinfocz/exp_heatmap.git
+python -m pip install 'git+https://github.com/bioinfocz/exp_heatmap.git@v1.3.2'
 ```
 
 ## Quick Start
@@ -158,7 +161,7 @@ The `exp_heatmap` package will read the files from `chr2_output/` folder and cre
 
 ### Pipeline Overview
 
-ExP Heatmap follows a simple three-step workflow: **prepare** → **compute** → **plot**. If your input VCF still contains indels or multiallelic sites, use **filter-vcf** first. Each step can be used independently depending on your data format.
+The published v1.3.2 workflow runs **prepare** → **compute** → **plot**. If your input VCF still contains indels or multiallelic sites, use **filter-vcf** first. The development branch adds a separate normalization step. [vNext workflow](#vnext-development-workflow)
 
 ```
 ┌─────────────┐      ┌─────────────┐      ┌─────────────┐      ┌─────────────┐
@@ -188,6 +191,8 @@ ExP Heatmap follows a simple three-step workflow: **prepare** → **compute** �
 - **From TSV results**: Skip to `plot` directly
 
 ### Command-Line Interface
+
+The command reference below applies to v1.3.2. For vNext, run `exp_heatmap compute --help` for grid and statistic options and `exp_heatmap normalize --help` for background normalization. [Runnable vNext commands](#vnext-development-workflow)
 
 #### 1. VCF Filtering - `filter-vcf`
 
@@ -297,14 +302,14 @@ exp_heatmap compute chr15.zarr genotypes.panel -o chr15_results -t xpehh
 
 ##### Allele-frequency filtering
 
-`compute` discards low-frequency variants before any statistic is calculated. This changes which loci reach the output, so the exact rule is documented here.
+In v1.3.2, `compute` filters on total alternate-allele frequency before any statistic is calculated. The development branch supports genotype-derived MAF and MAC rules. [vNext marker grid options](#vnext-development-workflow)
 
 | | |
 |---|---|
 | **Rule** | A variant is kept when its **total alternate-allele frequency is strictly greater than 0.05** |
 | **Applied** | Once, across the whole callset, before population pairs are formed — not per population and not per pair |
 | **Frequency source** | `INFO/AF` from the VCF when that field is present, summed across all ALT alleles. If the field is absent, frequencies are derived from the genotypes as 1 − (reference allele frequency), and a warning is logged |
-| **Configurable** | No. The threshold is fixed in the current release |
+| **Configurable** | The threshold is fixed in v1.3.2 |
 
 **This is alternate-allele frequency, not minor-allele frequency.** The two differ whenever the alternate allele is the major allele: a site with ALT AF = 0.98 has a minor-allele frequency of 0.02 and is **retained**, where a MAF filter at the same threshold would drop it. Filter upstream with `vcftools --maf` or `bcftools view -q` if you need minor-allele semantics.
 
@@ -639,7 +644,7 @@ wget "ftp://ftp.1000genomes.ebi.ac.uk/vol1/ftp/release/20130502/integrated_call_
 
 ### Compute Output (TSV Files)
 
-The `compute` step generates one TSV file per population pair, named `POP1_POP2.tsv`.
+In v1.3.2, `compute` generates one TSV per population pair, named `POP1_POP2.tsv`. In vNext, `inventory.tsv` identifies each pair file, and `normalize` writes the rank and z-score columns. [vNext output files](#vnext-output-files)
 
 Rows remain position-aligned across all pair files. If one population pair yields no valid value at a locus, that locus is preserved as `NaN` for that pair rather than being globally removed from every output file.
 
