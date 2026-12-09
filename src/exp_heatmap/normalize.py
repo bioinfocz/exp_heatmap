@@ -17,7 +17,6 @@ from .vnext_stats import STATUS_CODES
 
 RANK = "empirical_rank_score"
 ZSCORE = "genome_wide_zscore"
-METHODS = (RANK, ZSCORE)
 ASC = "-log10_rank_score_ascending"
 DESC = "-log10_rank_score_descending"
 CHUNK_ROWS = 100_000
@@ -37,9 +36,11 @@ def _paths(inputs):
     files = set()
     for item in inputs:
         path = Path(item)
-        candidates = sorted(path.rglob('*.tsv')) if path.is_dir() else [path]
+        directory = path.is_dir()
+        candidates = sorted(path.rglob('*.tsv')) if directory else [path]
         for candidate in candidates:
-            if candidate.name == 'inventory.tsv' or candidate.name.startswith('.'):
+            relative = candidate.relative_to(path) if directory else Path(candidate.name)
+            if candidate.name == 'inventory.tsv' or any(part.startswith('.') for part in relative.parts):
                 continue
             if candidate.suffix != '.tsv' or not candidate.is_file():
                 raise ValueError(f'Expected a raw TSV file at {candidate}')
@@ -151,6 +152,11 @@ def _fit(shards, statistic):
                     eligible[chrom] += valid.size
                     if valid.size:
                         pieces.append(valid)
+        if 'status_counts' in shard.meta:
+            observed = sum((counts[chrom] for chrom in shard.grids), np.zeros(len(STATUS_CODES), dtype=np.int64))
+            declared = shard.meta['status_counts']
+            if any(declared.get(key, 0) != observed[code] for key, code in STATUS_CODES.items()):
+                raise ValueError(f'status_counts disagree with TSV in {shard.path}')
         if shard.meta.get('row_count', rows) != rows:
             raise ValueError(f'row_count disagrees with TSV in {shard.path}')
     pooled = np.concatenate(pieces) if pieces else np.empty(0, dtype=np.float64)
@@ -188,44 +194,66 @@ class _ZScale:
         return (np.ldexp(x, -self.exponent) - self.anchor - self.mean_offset) / self.sd
 
 
-def _transform(frame, statistic, pooled, methods, zscale):
-    raw = frame[statistic].to_numpy()
-    mask = (frame['status_code'].to_numpy() == 0) & np.isfinite(raw)
-    x = raw[mask]
+def _fit_ranks(pooled):
     n = len(pooled)
-    if RANK in methods:
-        for column, side in ((ASC, 'left'), (DESC, 'right')):
+
+    def scores(x):
+        if not n:
+            return np.empty(0), np.empty(0)
+        ascending = 1 + np.searchsorted(pooled, x, side='left')
+        descending = 1 + n - np.searchsorted(pooled, x, side='right')
+        return -np.log10(ascending / n), -np.log10(descending / n)
+
+    return scores
+
+
+def _fit_zscore(pooled):
+    scale = _ZScale.fit(pooled)
+
+    def scores(x):
+        return (np.full(len(x), np.nan) if scale is None else scale.transform(x),)
+
+    return scores
+
+
+# A method declares its output columns and fits a scorer once per reference distribution.
+TRANSFORMS = {RANK: ((ASC, DESC), _fit_ranks), ZSCORE: ((ZSCORE,), _fit_zscore)}
+METHODS = tuple(TRANSFORMS)
+
+
+def _transform(frame, statistic, scorers):
+    raw = frame[statistic].to_numpy()
+    eligible = (frame['status_code'].to_numpy() == 0) & np.isfinite(raw)
+    x = raw[eligible]
+    for columns, score in scorers:
+        for column, scores in zip(columns, score(x), strict=True):
             values = np.full(len(frame), np.nan)
-            if n:
-                boundary = np.searchsorted(pooled, x, side=side)
-                ranks = boundary + 1 if side == 'left' else n - boundary + 1
-                values[mask] = -np.log10(ranks / n)
+            values[eligible] = scores
             frame[column] = values
-    if ZSCORE in methods:
-        values = np.full(len(frame), np.nan)
-        if zscale is not None:
-            values[mask] = zscale.transform(x)
-        frame[ZSCORE] = values
     return frame
 
 
-def _copy_counts(meta, source_dir, output, copied):
+def _copy_counts(meta, source_dir, output, copied, checksums):
     counts = meta.get('population_counts')
     if not counts:
         return
+    if counts.get('grid_checksum', meta['grid_checksum']) != meta['grid_checksum']:
+        raise ValueError(f'Population counts grid checksum disagrees with the marker grid in {source_dir}')
     name = Path(counts['path'])
     src = (source_dir / name).resolve()
     if name.is_absolute() or not src.is_relative_to(source_dir) or not src.is_file():
         raise ValueError(f'Invalid population counts path {name} in {source_dir}')
+    if src not in checksums:
+        checksums[src] = sha256_file(src)
+    checksum = checksums[src]
+    if counts.get('sha256', checksum) != checksum:
+        raise ValueError(f'Population counts SHA-256 checksum disagrees with sidecar for {src}')
     key = src, output
     if key not in copied:
         target = output / src.name
-        if target.exists():
-            # Different source directories can use the same basename. Keep distinct
-            # archives addressable even when two pairs use different sample sets.
-            checksum = sha256_file(src)
-            if sha256_file(target) != checksum:
-                target = target.with_name(f'{src.stem}-{checksum}{src.suffix}')
+        if target.exists() and sha256_file(target) != checksum:
+            # Different source directories can use the same basename.
+            target = target.with_name(f'{src.stem}-{checksum}{src.suffix}')
         if not target.exists():
             shutil.copyfile(src, target)
         copied[key] = target.name
@@ -255,8 +283,7 @@ def normalize(inputs, output_dir, methods=METHODS, *, command=None):
     groups = defaultdict(list)
     backgrounds = defaultdict(set)
     paths = _paths(inputs)
-    execution = dict(run_provenance(command), inputs=[str(p) for p in paths],
-                     output=str(Path(output_dir).resolve()), methods=list(methods))
+    execution = dict(run_provenance(command), output=str(Path(output_dir).resolve()), methods=list(methods))
     for path in paths:
         shard = _read_shard(path)
         a, b, stat = (shard.meta[field] for field in ('population_a', 'population_b', 'statistic'))
@@ -268,12 +295,18 @@ def normalize(inputs, output_dir, methods=METHODS, *, command=None):
 
     leaves = set()
     copied = {}
+    checksums = {}
     with output_directory(output_dir) as stage:
         stage = Path(stage)
         for (a, b, stat), shards in sorted(groups.items()):
             # A scientific config hash excludes paths, timestamps and chromosome-specific grids.
             fields = ('assembly', 'dataset', 'dataset_release', 'scientific_config_hash', 'grid_rule')
             reference = shards[0].meta
+            for software in ('exp_heatmap', 'scikit_allel'):
+                versions = {shard.meta.get('software_versions', {}).get(software) for shard in shards}
+                versions.discard(None)
+                if len(versions) > 1:
+                    raise ValueError(f'Incompatible {software} versions for ({a}, {b}, {stat})')
             grids = {}
             for shard in shards:
                 for field in fields:
@@ -285,7 +318,8 @@ def normalize(inputs, output_dir, methods=METHODS, *, command=None):
             if set(grids) != backgrounds[stat]:
                 raise ValueError(f'Missing chromosome(s) {sorted(backgrounds[stat] - set(grids))} for ({a}, {b}, {stat})')
             pooled, counts, eligible = _fit(shards, stat)
-            zscale = _ZScale.fit(pooled) if ZSCORE in methods else None
+            scorers = [(columns, fit(pooled)) for columns, fit in (TRANSFORMS[m] for m in methods)]
+            group_run = dict(execution, inputs=[str(s.path) for s in shards])
             background = {'chromosomes': sorted(grids), 'grid_checksums': grids, 'eligible_per_chromosome': eligible,
                           'eligibility': 'status_code == 0 and finite raw statistic', 'total_eligible': len(pooled)}
             for shard in shards:
@@ -305,31 +339,30 @@ def normalize(inputs, output_dir, methods=METHODS, *, command=None):
                             suffix = scientific_hash([a, b, stat])
                             destination = output / f'{shard.path.stem}-{suffix}.tsv'
                         handle = stack.enter_context(destination.open('x', encoding='utf-8', newline=''))
-                        headers = list(shard.columns)
-                        if RANK in methods:
-                            headers.extend([ASC, DESC])
-                        if ZSCORE in methods:
-                            headers.append(ZSCORE)
+                        headers = [*shard.columns, *(name for columns, _ in scorers for name in columns)]
                         pd.DataFrame(columns=headers).to_csv(handle, sep='\t', index=False)
                         handles[chrom] = handle
                         meta = dict(shard.meta, output_stage='normalized', chromosome=chrom, grid_checksum=checksum,
                                     row_count=int(counts[chrom].sum()), ranking_background=background,
                                     status_counts={key: int(counts[chrom][code]) for key, code in STATUS_CODES.items()},
-                                    normalization_run=execution, normalization_methods=list(methods),
+                                    normalization_run=group_run, normalization_methods=list(methods),
                                     normalization_denominator=len(pooled),
                                     ranking_denominator=len(pooled) if RANK in methods else None)
                         meta.pop('grid_checksums', None)
                         meta['normalization'] = {
-                            'methods': list(methods), 'tie_method': 'minimum competition' if RANK in methods else None,
+                            'methods': list(methods),
+                            'rank_formula': '-log10(rank / n)' if RANK in methods else None,
+                            'zscore_formula': '(raw - mean) / population_sd' if ZSCORE in methods else None,
+                            'tie_method': 'minimum competition' if RANK in methods else None,
                             'zscore_ddof': 0 if ZSCORE in methods else None,
                             'zero_variance_zscore': 'NaN' if ZSCORE in methods else None,
                             'ineligible_transforms': 'NaN',
                         }
-                        _copy_counts(meta, shard.path.parent, output, copied)
+                        _copy_counts(meta, shard.path.parent, output, copied, checksums)
                         write_json(destination.with_suffix('.json'), meta)
                     with _chunks(shard) as chunks:
                         for frame in chunks:
-                            scored = _transform(frame, stat, pooled, methods, zscale)
+                            scored = _transform(frame, stat, scorers)
                             for chrom, block in scored.groupby('CHROM', sort=False):
                                 block.to_csv(handles[chrom], sep='\t', index=False, header=False, na_rep='NaN')
         for leaf in sorted(leaves - {stage}):

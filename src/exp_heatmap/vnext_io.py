@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import tempfile
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -24,13 +25,16 @@ def output_directory(destination):
         os.rename(stage, destination)
     finally:
         if stage.exists():
-            shutil.rmtree(stage, onerror=_cleanup_error)
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(stage, onexc=_cleanup_error)
+            else:
+                shutil.rmtree(stage, onerror=lambda fn, name, info: _cleanup_error(fn, name, info[1]))
 
 
-def _cleanup_error(function, path, exc_info):
+def _cleanup_error(function, path, error):
     # Removing a data fork on macOS/exFAT can remove its AppleDouble entry too.
-    if not isinstance(exc_info[1], FileNotFoundError):
-        raise exc_info[1]
+    if not isinstance(error, FileNotFoundError):
+        raise error
 
 
 def write_json(path, record):
@@ -94,15 +98,22 @@ def run_provenance(command=None):
     import platform
     import subprocess
     from datetime import datetime, timezone
-    from importlib.metadata import version
+    from importlib.metadata import PackageNotFoundError, distribution, version
     from . import __version__
 
     commit = None
     package = Path(__file__).resolve().parent
     if (package.parent.parent / '.git').exists():
         try:
-            commit = subprocess.check_output(['git', '-C', str(package), 'rev-parse', 'HEAD'], text=True).strip()
+            commit = subprocess.check_output(['git', '-C', str(package), 'rev-parse', 'HEAD'], text=True, stderr=subprocess.DEVNULL).strip()
         except (OSError, subprocess.CalledProcessError):
+            pass
+    if commit is None:
+        try:
+            direct_url = distribution('exp_heatmap').read_text('direct_url.json')
+            if direct_url:
+                commit = json.loads(direct_url).get('vcs_info', {}).get('commit_id')
+        except (PackageNotFoundError, ValueError):
             pass
     return {'timestamp_utc': datetime.now(timezone.utc).isoformat(), 'operator': getpass.getuser(),
             'command_line': command, 'software_versions': {'exp_heatmap': __version__, 'commit': commit,

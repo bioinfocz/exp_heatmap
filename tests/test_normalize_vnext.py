@@ -51,8 +51,11 @@ def test_gate_2c_hand_calculated_split_and_combined(tmp_path, monkeypatch):
     p1 = write_raw(tmp_path / 'raw' / '1', chr1)
     p2 = write_raw(tmp_path / 'raw' / '2', chr2)
     (p1.parent / 'inventory.tsv').write_text('file\n' + p1.name + '\n')
+    staging = p1.parent / '.unfinished-run'
+    staging.mkdir()
+    (staging / 'incomplete.tsv').write_text('partial unpublished output')
     combined = write_raw(tmp_path / 'combined', pd.concat([chr1, chr2], ignore_index=True))
-    by_file = normalize([p2, p1], tmp_path / 'split')
+    by_file = normalize([p2.parent, p1.parent], tmp_path / 'split')
     together = normalize(combined, tmp_path / 'together')
     # CLI supplied in either order; the reference distribution is independent of shard order.
     in_order = normalize([p1, p2], tmp_path / 'in-order')
@@ -195,3 +198,10 @@ def test_zscore_handles_neighboring_large_values_and_extreme_range(tmp_path):
         path = write_raw(tmp_path / f'in{i}', observations(1, raw))
         out = normalize(path, tmp_path / f'out{i}', methods=ZSCORE)
         assert_allclose(read_result(out / path.name)[ZSCORE], [1., -1.] if i == 0 else [-1., 1.])
+
+
+def test_normalize_rejects_mixed_compute_versions(tmp_path):
+    first = write_raw(tmp_path / '1', observations(1, [1.]), software_versions={'exp_heatmap': '1.4.0'})
+    second = write_raw(tmp_path / '2', observations(2, [2.]), software_versions={'exp_heatmap': '1.5.0'})
+    with pytest.raises(ValueError, match='Incompatible exp_heatmap versions'):
+        normalize([first, second], tmp_path / 'normalized')

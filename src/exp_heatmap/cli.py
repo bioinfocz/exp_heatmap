@@ -127,7 +127,7 @@ def full_cmd(vcf_file, panel_file, output, start, end, test, chunked, title, cma
 
     # Prepare
     zarr_dir = f"{output}_zarr"
-    prepare(vcf_file, zarr_dir)
+    prepare(vcf_file, zarr_dir, assembly=options.get("assembly"))
     
     # Compute
     compute_dir = f"{output}_compute"
@@ -177,7 +177,8 @@ def full_cmd(vcf_file, panel_file, output, start, end, test, chunked, title, cma
 @click.option('-o', '--out', 'output', type=click.Path(), default='zarr_output', show_default=True, help='Directory for ZARR files')
 @click.option('--no-log', is_flag=True, help='Disable logging to file')
 @click.option('--verbose', is_flag=True, help='Show detailed debug output in console')
-def prepare_cmd(vcf_file, output, no_log, verbose):
+@click.option('--assembly', help='Record the genome assembly in the prepared Zarr.')
+def prepare_cmd(vcf_file, output, no_log, verbose, assembly):
     """
     <vcf_file>  PATH  Recoded VCF file
     """
@@ -187,7 +188,7 @@ def prepare_cmd(vcf_file, output, no_log, verbose):
     logger = get_logger(__name__)
     logger.info("Starting prepare command...")
     
-    prepare(vcf_file, output)
+    prepare(vcf_file, output, assembly=assembly)
     _finalize_log_file(logger)
 
 # compute command

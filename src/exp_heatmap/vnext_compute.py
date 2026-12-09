@@ -1,11 +1,11 @@
 """One-chromosome raw computation and schema-only reproduction of v1.3.2."""
 
 from itertools import combinations
-from pathlib import Path
 
 import allel
 import numpy as np
 import pandas as pd
+import zarr
 
 from . import compute_core
 from .vnext_inputs import accessible_bases, map_positions, read_chromosome
@@ -89,8 +89,12 @@ def compute_raw(zarr_dir, panel_file, output_dir, statistic='xpehh', *, assembly
     if assembly and metadata.get('assembly') and assembly != metadata['assembly']:
         raise ValueError('Assembly conflicts with supplied provenance')
     assembly = assembly or metadata.get('assembly')
+    prepared_assembly = zarr.open_group(str(zarr_dir), mode='r').attrs.get('assembly')
+    if assembly and prepared_assembly and assembly != prepared_assembly:
+        raise ValueError('Assembly conflicts with the prepared Zarr')
+    assembly = assembly or prepared_assembly
     if not assembly:
-        raise ValueError('Declare the genome assembly with --assembly or a provenance JSON')
+        raise ValueError('Declare the genome assembly at prepare, with --assembly, or in provenance JSON')
     if legacy and (grid_rule not in (None, 'legacy_alt_af') or threshold != 0.05 or min_haplotypes != 2 or
                    window_size != 13 or negative_fst != 'keep' or mac != 2 or not use_threads):
         raise ValueError('Legacy compatibility uses the fixed v1.3.2 settings')
@@ -106,7 +110,7 @@ def compute_raw(zarr_dir, panel_file, output_dir, statistic='xpehh', *, assembly
         raise ValueError('Corrected delta Tajima D requires the unfiltered biallelic SNP grid')
     if grid_rule == 'hybrid':
         raise ValueError('The guarded hybrid is a candidate for the site-count diagnostic')
-    if grid_rule in ('none', 'union_mac') and threshold != .05 or grid_rule != 'union_mac' and mac != 2:
+    if (grid_rule in ('none', 'union_mac') and threshold != .05) or (grid_rule != 'union_mac' and mac != 2):
         raise ValueError('Use --threshold for frequency grids and --mac for union_mac')
     with output_directory(output_dir) as stage:
         data = read_chromosome(zarr_dir, panel_file)

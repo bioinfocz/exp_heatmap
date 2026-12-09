@@ -4,7 +4,7 @@ import zarr
 
 from exp_heatmap import utils
 from exp_heatmap.logging import get_logger
-from exp_heatmap.vnext_io import sha256_file
+from exp_heatmap.vnext_io import output_directory, sha256_file, validate_label
 
 logger = get_logger(__name__)
 
@@ -26,7 +26,7 @@ class LoggerWriter:
         pass
 
 
-def prepare(recode_file: str, zarr_dir: str) -> None:
+def prepare(recode_file: str, zarr_dir: str, assembly=None) -> None:
     """
     Convert VCF file to ZARR array.
     
@@ -54,8 +54,14 @@ def prepare(recode_file: str, zarr_dir: str) -> None:
     # Convert VCF file to ZARR array
     try:
         log_writer = LoggerWriter(logger, level=logger.debug)
-        allel.vcf_to_zarr(recode_file, zarr_dir, fields="*", log=log_writer)
-        zarr.open_group(zarr_dir, mode="a").attrs["source_vcf_sha256"] = sha256_file(recode_file)
+        if assembly is not None:
+            validate_label(assembly, 'assembly')
+        with output_directory(zarr_dir) as stage:
+            allel.vcf_to_zarr(recode_file, str(stage), fields="*", log=log_writer)
+            group = zarr.open_group(str(stage), mode="r+")
+            group.attrs['source_vcf_sha256'] = sha256_file(recode_file)
+            if assembly is not None:
+                group.attrs['assembly'] = assembly
     except KeyboardInterrupt:
         logger.info("")
         sys.exit(1)
