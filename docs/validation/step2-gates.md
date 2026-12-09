@@ -43,6 +43,12 @@ The combined normalized inventory counted 8,598,539 pair/statistic observations 
 
 After the run-inventory, Python API and map-input fixes, the public Python compute function at `b1521c4` regenerated all four raw tables. A single normalization of the four statistics reproduced the independently checked SHA-256 digests for every raw and normalized scientific TSV. All 128 repository tests passed on native macOS and Linux arm64 Docker. [Audit rerun and status counts](step2-audit-rerun.json)
 
+## Failure reporting and retries
+
+After the failure-reporting revision (`371208d`), a fresh run on the same CEU/YRI chromosome 2 input reproduced all 12 reference TSV digests across the four statistics. These comprise four raw tables, four normalized tables and four compatibility tables. The corrected run also reproduced the grid and configuration hashes and every status total across 8,598,539 observations. Compatibility mode reproduced the historical all-missing ΔTajima’s D output. [Rerun digests](step2-audit-rerun.json)
+
+All 142 tests passed on native macOS, Linux arm64 Docker and the hosted Python 3.10, 3.11 and 3.12 jobs. Failure tests cover recovery after one pair has finished, malformed inputs discovered during staging, preservation of the original exception when a report cannot be written, and reuse of the same destination. The newer pandas builds emit a deprecation warning for the TSV reader’s `float_precision` option. The numerical comparisons above validate the current round-trip setting. [Failure regression tests](../../tests/test_vnext_pipeline.py) · [Normalization tests](../../tests/test_normalize_vnext.py) · [Implementation CI](https://github.com/bioinfocz/exp_heatmap/actions/runs/48348822119)
+
 ## Plot and Docker checks
 
 The full-chromosome normalized XP-EHH reader produced 2,035 markers in the LCT interval. Both directions and all 600 displayed column bins matched the underlying scores. The tagged reader reproduced 1,935 legacy marker columns over the same interval. A separate FST region retained both G>A and G>T records at position 155,478,334, with identical descending scores in both population orientations as required by symmetry.

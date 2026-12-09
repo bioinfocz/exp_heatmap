@@ -68,7 +68,7 @@ The optional provenance JSON accepts `dataset`, `dataset_release`, `individual_m
 
 ### Diagnosing a failed run
 
-A zero denominator in Hudson FST produces status 3. When a statistic backend raises a recoverable arithmetic error, the log names the pair, affected eligible rows receive status 6, and the other pairs can finish. Input and configuration errors identify the setting or file to correct.
+An otherwise eligible Hudson FST site with a zero denominator receives status 3. When a statistic backend raises a recoverable arithmetic error, the log names the pair, affected eligible rows receive status 6, and the other pairs can finish. Input and configuration errors identify the setting or file to correct.
 
 If an unexpected exception stops `compute` or `normalize`, the command exits unsuccessfully and the Python API raises the original exception. The stage publishes results only after it finishes. When the destination’s parent is writable, look beside the requested output for `<destination>.failure.json`. It describes the latest failed attempt, including its time and run ID, the traceback, the active text log, and the statistic, chromosome, pair and input when known. Each failed attempt also has its own `<destination>.<run_id>.failure.json`. You can retry the failed stage at the same destination immediately. If `full` stops in normalization, run `exp_heatmap normalize <prefix>_compute -o <prefix>_normalized` to reuse its completed compute stage. A successful retry leaves the failure history available. `--no-log` turns off the text file and keeps the JSON diagnostic.
 
