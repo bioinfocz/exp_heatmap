@@ -155,7 +155,7 @@ def compute_raw(zarr_dir, panel_file, output_dir, statistic='xpehh', *, assembly
                       interval=[int(data.positions[0]), int(data.positions[-1])], persisted_representation='pairwise',
                       grid_rule=grid_rule, grid_checksum=checksum, scientific_config_hash=config_hash,
                       settings=settings, frequency_source=frequency_source, grid_marker_count=len(indices),
-                      input_marker_count=len(keep), population_counts=companion, status_codes=STATUS_CODES,
+                      input_marker_count=len(keep), population_counts=companion, status_codes=STATUS_CODES, status_code_dtype='uint8',
                       ranking_background=None, ranking_denominator=None,
                       input_paths={'zarr': str(zarr_dir), 'panel': str(panel_file),
                                    'map_pos': str(genetic_map) if genetic_map else None,

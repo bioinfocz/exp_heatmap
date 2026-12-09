@@ -205,3 +205,57 @@ def test_normalize_rejects_mixed_compute_versions(tmp_path):
     second = write_raw(tmp_path / '2', observations(2, [2.]), software_versions={'exp_heatmap': '1.5.0'})
     with pytest.raises(ValueError, match='Incompatible exp_heatmap versions'):
         normalize([first, second], tmp_path / 'normalized')
+
+
+def test_inventory_counts_one_pair_statistic_observation_once_across_the_run(tmp_path):
+    paths = []
+    for chrom in ['1', '2']:
+        for a, code in [('A', 1), ('B', 5)]:
+            part = observations(chrom, [1., np.nan], [0, code], a=a)
+            paths.append(write_raw(tmp_path / 'raw' / chrom, part, name=a, a=a))
+    out = normalize(paths, tmp_path / 'normalized')
+    for scope, count in [(out, 2), (out / 'chr1', 1), (out / 'chr2', 1)]:
+        rows = pd.read_csv(scope / 'inventory.tsv', sep='\t')
+        assert len(rows) == 2 * count and rows['file'].is_unique
+        assert rows['run_status_counts'].nunique() == 1
+        totals = json.loads(rows['run_status_counts'].iloc[0])
+        assert len(totals) == 8 and sum(totals.values()) == 4 * count
+        assert totals['ok'] == 2 * count and totals['insufficient_haplotypes'] == totals['masked'] == count
+        assert rows['run_status_count_unit'].eq('one pair/statistic site or window row across all listed files').all()
+
+
+@pytest.mark.parametrize('change,match', [({'grid_checksum': 'different-markers'}, 'grid checksum'),
+                                          ({'scientific_config_hash': 'other-filter'}, 'scientific_config_hash')])
+def test_rejects_mixed_grids_or_filters_across_different_pairs(tmp_path, change, match):
+    p = write_raw(tmp_path / 'raw', observations('1', [4., 7.]))
+    q = write_raw(tmp_path / 'raw', observations('1', [1., 3.], a='B'), name='second', a='B', **change)
+    with pytest.raises(ValueError, match=match):
+        normalize([p, q], tmp_path / 'bad')
+    assert not (tmp_path / 'bad').exists()
+
+
+@pytest.mark.parametrize('stat,alter,wrong', [('xpnsl', 'ALT', 'CC'), ('delta_tajima_d', 'window_end', 12)])
+def test_vnext_marker_keys_and_window_ends_align_to_full_count_grid(tmp_path, stat, alter, wrong):
+    from exp_heatmap.vnext_io import grid_checksum, sha256_file
+    src = tmp_path / 'raw'
+    src.mkdir()
+    pos = np.arange(1, 27, dtype=np.int32)
+    ref, alt = np.full(len(pos), b'A'), np.full(len(pos), b'C')
+    digest = grid_checksum('GRCh37', '1', pos, ref, alt)
+    archive = src / 'counts.npz'
+    np.savez(archive, CHROM='1', variant_pos=pos, REF=ref, ALT=alt, grid_checksum=digest)
+    companion = {'grid_checksum': digest, 'sha256': sha256_file(archive), 'path': archive.name}
+    if stat == 'delta_tajima_d':
+        frame = observations('1', [2., 4.], stat=stat)
+        frame['variant_pos'] = frame['window_start'] = [1, 14]
+        frame['window_end'] = [13, 26]
+    else:
+        frame = observations('1', pos.astype(float), stat=stat)
+    path = write_raw(src, frame, stat=stat, schema_version='2', settings={'window_size': 13},
+                     population_counts=companion, grid_checksum=digest)
+    assert (normalize(path, tmp_path / 'ok') / path.name).is_file()
+    frame.loc[0, alter] = wrong
+    frame.to_csv(path, sep='\t', index=False)
+    with pytest.raises(ValueError, match=alter):
+        normalize(path, tmp_path / 'bad')
+    assert not (tmp_path / 'bad').exists()

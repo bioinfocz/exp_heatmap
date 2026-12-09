@@ -11,7 +11,7 @@ from urllib.parse import quote
 import numpy as np
 import pandas as pd
 
-from .vnext_io import output_directory, run_provenance, scientific_hash, sha256_file, write_inventory, write_json
+from .vnext_io import grid_checksum, output_directory, run_provenance, scientific_hash, sha256_file, write_inventory, write_json
 from .vnext_stats import STATUS_CODES
 
 
@@ -96,7 +96,8 @@ def _chunks(shard, usecols=None):
     stat = shard.meta['statistic']
     # Preserve text values such as population/contig IDs named "NA" or "01".
     types = dict.fromkeys(shard.columns, str)
-    types.update({stat: 'float64', 'variant_pos': 'int64', 'status_code': 'int64'})
+    types.update({stat: 'float64', 'variant_pos': 'int64', 'window_start': 'int64',
+                  'window_end': 'int64', 'status_code': 'int64'})
     return pd.read_csv(shard.path, sep='\t', usecols=usecols, dtype=types, keep_default_na=False,
                        na_values={stat: ['', 'NaN', 'nan', 'NA']}, float_precision='round_trip',
                        chunksize=CHUNK_ROWS)
@@ -122,19 +123,72 @@ def _check_loci(block, last, source):
     return end, end_keys
 
 
-def _fit(shards, statistic):
+def _counts_path(counts, source_dir, checksums):
+    name = Path(counts['path'])
+    src = (source_dir / name).resolve()
+    if name.is_absolute() or not src.is_relative_to(source_dir) or not src.is_file():
+        raise ValueError(f'Invalid population counts path {name} in {source_dir}')
+    if src not in checksums:
+        checksums[src] = sha256_file(src)
+    if counts.get('sha256', checksums[src]) != checksums[src]:
+        raise ValueError(f'Population counts SHA-256 checksum disagrees with sidecar for {src}')
+    return src
+
+
+def _expected_markers(shard, verified, checksums):
+    """Use the full input grid to validate site rows or complete-window endpoints."""
+    if str(shard.meta.get('schema_version')) != '2' or len(shard.grids) != 1:
+        return None
+    chromosome, declared = next(iter(shard.grids.items()))
+    companion = shard.meta.get('population_counts')
+    if not companion:
+        raise ValueError(f'Missing per-population count archive in {shard.path.with_suffix(".json")}')
+    source = _counts_path(companion, shard.path.parent, checksums)
+    with np.load(source, allow_pickle=False) as archive:
+        if not {'CHROM', 'variant_pos', 'REF', 'ALT', 'grid_checksum'} <= set(archive.files):
+            raise ValueError(f'Marker coordinates missing in population counts archive {source}')
+        if str(archive['CHROM']) != chromosome or str(archive['grid_checksum']) != declared:
+            raise ValueError(f'Population counts grid differs from the declared chromosome/grid in {shard.path}')
+        pos, ref, alt = (archive[name] for name in ('variant_pos', 'REF', 'ALT'))
+    key = source, shard.meta['assembly'], chromosome
+    if key not in verified:
+        verified[key] = grid_checksum(shard.meta['assembly'], chromosome, pos, ref, alt)
+    if verified[key] != declared:
+        raise ValueError(f'Population counts marker identities disagree with grid checksum in {shard.path}')
+    if shard.meta['statistic'] != 'delta_tajima_d':
+        return {'variant_pos': pos, 'REF': ref, 'ALT': alt}
+    k = shard.meta.get('settings', {}).get('window_size')
+    if type(k) is not int or k < 1:
+        raise ValueError(f'Declare the SNP window size in {shard.path.with_suffix(".json")}')
+    stop = len(pos) // k * k
+    start, end = slice(0, stop, k), slice(k - 1, stop, k)
+    return {'variant_pos': pos[start], 'REF': ref[start], 'ALT': alt[start],
+            'window_start': pos[start], 'window_end': pos[end]}
+
+
+def _fit(shards, statistic, verified_grids, checksums):
     pieces = []
     counts = {}
     eligible = {}
     for shard in shards:
         rows = 0
+        expected = _expected_markers(shard, verified_grids, checksums)
         last = {}
         for chrom in shard.grids:
             counts[chrom] = np.zeros(len(STATUS_CODES), dtype=np.int64)
             eligible[chrom] = 0
-        keys = {'CHROM', 'variant_pos', 'REF', 'ALT', 'population_a', 'population_b', 'status_code', statistic}
+        keys = {'CHROM', 'variant_pos', 'REF', 'ALT', 'window_start', 'window_end',
+                'population_a', 'population_b', 'status_code', statistic}
         with _chunks(shard, usecols=keys.intersection(shard.columns)) as chunks:
             for frame in chunks:
+                if expected is not None:
+                    selected = slice(rows, rows + len(frame))
+                    for field, column in expected.items():
+                        if field not in frame:
+                            raise ValueError(f'Missing {field} for declared marker grid in {shard.path}')
+                        observed = frame[field].to_numpy(dtype='S' if field in ('REF', 'ALT') else None)
+                        if not np.array_equal(observed, column[selected]):
+                            raise ValueError(f'{field} disagrees with the declared marker grid in {shard.path}')
                 rows += len(frame)
                 for field in ('population_a', 'population_b'):
                     if field in frame and not frame[field].eq(shard.meta[field]).all():
@@ -152,6 +206,8 @@ def _fit(shards, statistic):
                     eligible[chrom] += valid.size
                     if valid.size:
                         pieces.append(valid)
+        if expected is not None and rows != len(expected['variant_pos']):
+            raise ValueError(f'Row count disagrees with the declared marker grid in {shard.path}')
         if 'status_counts' in shard.meta:
             observed = sum((counts[chrom] for chrom in shard.grids), np.zeros(len(STATUS_CODES), dtype=np.int64))
             declared = shard.meta['status_counts']
@@ -239,15 +295,8 @@ def _copy_counts(meta, source_dir, output, copied, checksums):
         return
     if counts.get('grid_checksum', meta['grid_checksum']) != meta['grid_checksum']:
         raise ValueError(f'Population counts grid checksum disagrees with the marker grid in {source_dir}')
-    name = Path(counts['path'])
-    src = (source_dir / name).resolve()
-    if name.is_absolute() or not src.is_relative_to(source_dir) or not src.is_file():
-        raise ValueError(f'Invalid population counts path {name} in {source_dir}')
-    if src not in checksums:
-        checksums[src] = sha256_file(src)
+    src = _counts_path(counts, source_dir, checksums)
     checksum = checksums[src]
-    if counts.get('sha256', checksum) != checksum:
-        raise ValueError(f'Population counts SHA-256 checksum disagrees with sidecar for {src}')
     key = src, output
     if key not in copied:
         target = output / src.name
@@ -281,14 +330,26 @@ def normalize(inputs, output_dir, methods=METHODS, *, command=None):
         raise ValueError(f'Choose one or more normalization methods from {METHODS}')
     methods = tuple(method for method in METHODS if method in methods)
     groups = defaultdict(list)
-    backgrounds = defaultdict(set)
+    backgrounds = defaultdict(dict)
+    config = {}
+    software_versions = defaultdict(dict)
     paths = _paths(inputs)
     execution = dict(run_provenance(command), output=str(Path(output_dir).resolve()), methods=list(methods))
     for path in paths:
         shard = _read_shard(path)
         a, b, stat = (shard.meta[field] for field in ('population_a', 'population_b', 'statistic'))
         groups[(a, b, stat)].append(shard)
-        backgrounds[stat].update(shard.grids)
+        reference = config.setdefault(stat, shard.meta)
+        for field in ('assembly', 'dataset', 'dataset_release', 'scientific_config_hash', 'grid_rule'):
+            if shard.meta.get(field) != reference.get(field):
+                raise ValueError(f'Incompatible {field} for shared {stat} background in {shard.path}')
+        for software in ('exp_heatmap', 'scikit_allel'):
+            version = shard.meta.get('software_versions', {}).get(software)
+            if version is not None and software_versions[stat].setdefault(software, version) != version:
+                raise ValueError(f'Incompatible {software} versions for shared {stat} background')
+        for chrom, checksum in shard.grids.items():
+            if backgrounds[stat].setdefault(chrom, checksum) != checksum:
+                raise ValueError(f'Incompatible {stat} grid checksum on chromosome {chrom} in {shard.path}')
     for stat, chroms in backgrounds.items():
         if len({_chrom_dir(chrom).casefold() for chrom in chroms}) != len(chroms):
             raise ValueError(f'Ambiguous chromosome labels for {stat}: {sorted(chroms)}')
@@ -296,28 +357,18 @@ def normalize(inputs, output_dir, methods=METHODS, *, command=None):
     leaves = set()
     copied = {}
     checksums = {}
+    verified_grids = {}
     with output_directory(output_dir) as stage:
         stage = Path(stage)
         for (a, b, stat), shards in sorted(groups.items()):
-            # A scientific config hash excludes paths, timestamps and chromosome-specific grids.
-            fields = ('assembly', 'dataset', 'dataset_release', 'scientific_config_hash', 'grid_rule')
-            reference = shards[0].meta
-            for software in ('exp_heatmap', 'scikit_allel'):
-                versions = {shard.meta.get('software_versions', {}).get(software) for shard in shards}
-                versions.discard(None)
-                if len(versions) > 1:
-                    raise ValueError(f'Incompatible {software} versions for ({a}, {b}, {stat})')
             grids = {}
             for shard in shards:
-                for field in fields:
-                    if shard.meta.get(field) != reference.get(field):
-                        raise ValueError(f'Incompatible {field} for ({a}, {b}, {stat}) in {shard.path}')
                 if grids.keys() & shard.grids.keys():
                     raise ValueError(f'Duplicate chromosome grid for ({a}, {b}, {stat}): {shard.path}')
                 grids.update(shard.grids)
-            if set(grids) != backgrounds[stat]:
-                raise ValueError(f'Missing chromosome(s) {sorted(backgrounds[stat] - set(grids))} for ({a}, {b}, {stat})')
-            pooled, counts, eligible = _fit(shards, stat)
+            if grids.keys() != backgrounds[stat].keys():
+                raise ValueError(f'Missing chromosome(s) {sorted(backgrounds[stat].keys() - grids.keys())} for ({a}, {b}, {stat})')
+            pooled, counts, eligible = _fit(shards, stat, verified_grids, checksums)
             scorers = [(columns, fit(pooled)) for columns, fit in (TRANSFORMS[m] for m in methods)]
             group_run = dict(execution, inputs=[str(s.path) for s in shards])
             background = {'chromosomes': sorted(grids), 'grid_checksums': grids, 'eligible_per_chromosome': eligible,

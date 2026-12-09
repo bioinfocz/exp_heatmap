@@ -80,17 +80,41 @@ def write_inventory(directory):
     fields = ['file', 'sidecar', 'output_stage', 'dataset', 'assembly', 'chromosome',
               'population_a', 'population_b', 'statistic', 'grid_checksum', 'row_count',
               'ranking_denominator', 'persisted_representation']
+    from .vnext_stats import STATUS_CODES
+
+    rows = []
+    totals = dict.fromkeys(STATUS_CODES, 0)
+    all_counted = True
+    for metadata_path in sorted(directory.rglob('*.json')):
+        if any(part.startswith('.') for part in metadata_path.relative_to(directory).parts):
+            continue
+        tsv = metadata_path.with_suffix('.tsv')
+        if not tsv.is_file():
+            continue
+        record = json.loads(metadata_path.read_text(encoding='utf-8'))
+        row = {key: record.get(key) for key in fields}
+        rows.append(dict(row, file=tsv.relative_to(directory), sidecar=metadata_path.relative_to(directory)))
+        counts = record.get('status_counts')
+        if counts is None:
+            all_counted = False
+            continue
+        if (not isinstance(counts, dict) or set(counts) - set(STATUS_CODES) or
+                any(type(n) is not int or n < 0 for n in counts.values()) or
+                sum(counts.values()) != record.get('row_count')):
+            raise ValueError(f'Invalid status counts in {metadata_path}')
+        for status, n in counts.items():
+            totals[status] += n
+
+    # Keep one row per data file. The same run-wide total is repeated for easy
+    # retrieval on a filtered inventory; each pair/statistic observation contributes once.
+    fields.extend(['run_status_counts', 'run_status_count_unit'])
+    summary = json.dumps(totals, sort_keys=True, separators=(',', ':')) if all_counted else None
+    unit = 'one pair/statistic site or window row across all listed files'
     with (directory / 'inventory.tsv').open('w', encoding='utf-8', newline='') as stream:
         writer = csv.DictWriter(stream, fieldnames=fields, delimiter='\t', lineterminator='\n')
         writer.writeheader()
-        for metadata_path in sorted(directory.rglob('*.json')):
-            if any(part.startswith('.') for part in metadata_path.relative_to(directory).parts):
-                continue
-            tsv = metadata_path.with_suffix('.tsv')
-            if tsv.is_file():
-                record = json.loads(metadata_path.read_text(encoding='utf-8'))
-                row = {key: record.get(key) for key in fields}
-                writer.writerow(dict(row, file=tsv.relative_to(directory), sidecar=metadata_path.relative_to(directory)))
+        for row in rows:
+            writer.writerow(dict(row, run_status_counts=summary, run_status_count_unit=unit))
 
 
 def run_provenance(command=None):
