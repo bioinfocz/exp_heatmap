@@ -24,7 +24,13 @@ def output_directory(destination):
         os.rename(stage, destination)
     finally:
         if stage.exists():
-            shutil.rmtree(stage)
+            shutil.rmtree(stage, onerror=_cleanup_error)
+
+
+def _cleanup_error(function, path, exc_info):
+    # Removing a data fork on macOS/exFAT can remove its AppleDouble entry too.
+    if not isinstance(exc_info[1], FileNotFoundError):
+        raise exc_info[1]
 
 
 def write_json(path, record):
@@ -74,6 +80,8 @@ def write_inventory(directory):
         writer = csv.DictWriter(stream, fieldnames=fields, delimiter='\t', lineterminator='\n')
         writer.writeheader()
         for metadata_path in sorted(directory.rglob('*.json')):
+            if any(part.startswith('.') for part in metadata_path.relative_to(directory).parts):
+                continue
             tsv = metadata_path.with_suffix('.tsv')
             if tsv.is_file():
                 record = json.loads(metadata_path.read_text(encoding='utf-8'))
