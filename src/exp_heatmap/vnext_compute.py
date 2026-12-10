@@ -10,10 +10,11 @@ import pandas as pd
 import zarr
 
 from . import compute_core
+from .ancestral import ancestral_calls
 from .vnext_inputs import accessible_bases, map_positions, read_chromosome
 from .run_failure import report_failures
 from .vnext_io import InputError, input_data, grid_checksum, output_directory, run_provenance, scientific_hash, sha256_file, write_inventory, write_json
-from .vnext_stats import STATISTICS, STATUS_CODES, compute_pair, select_grid
+from .vnext_stats import STATISTICS, STATUS_CODES, compute_pair, pair_polymorphic, select_grid
 
 
 PROVENANCE_FIELDS = {'dataset', 'dataset_release', 'individual_manifest_version', 'qc_policy',
@@ -43,7 +44,7 @@ def _provenance(metadata, data, panel_file, command):
     return record
 
 
-def _save_counts(stage, data, index, checksum):
+def _save_counts(stage, data, index, checksum, **extra):
     pops = list(data.counts)
     counts = {p: c.subset(index) for p, c in data.counts.items()}
     path = stage / 'population-counts.npz'
@@ -51,18 +52,20 @@ def _save_counts(stage, data, index, checksum):
                         REF=data.refs[index], ALT=data.alts[index], grid_checksum=checksum,
                         AC=np.column_stack([counts[p].ac for p in pops]),
                         AN=np.column_stack([counts[p].an for p in pops]),
-                        usable_haps=np.column_stack([counts[p].usable_haps for p in pops]))
+                        usable_haps=np.column_stack([counts[p].usable_haps for p in pops]), **extra)
     return counts, {'path': path.name, 'grid_checksum': checksum, 'sha256': sha256_file(path),
                     'axes': ['site', 'population'], 'AC_allele': 'ALT'}
 
 
-def _write_pair(stage, pair_number, pair, record, values, statuses, first, last, keys, ranks=None):
+def _write_pair(stage, pair_number, pair, record, values, statuses, first, last, keys, ranks=None, polymorphic=None):
     statistic = record['statistic']
     positions, refs, alts = keys
     frame = pd.DataFrame({'CHROM': record['chromosome'], 'variant_pos': positions[first],
                           'REF': refs[first].astype('U1'), 'ALT': alts[first].astype('U1'),
                           'population_a': pair[0], 'population_b': pair[1], statistic: values,
                           'status_code': statuses})
+    if polymorphic is not None:
+        frame['pair_polymorphic'] = polymorphic.astype(np.uint8)
     if statistic == 'delta_tajima_d':
         frame['window_start'] = positions[first]
         frame['window_end'] = positions[last]
@@ -86,13 +89,19 @@ def compute_raw(zarr_dir, panel_file, output_dir, statistic='xpehh', *, assembly
                 metadata=None, legacy=False, chunked=False, grid_rule=None, threshold=0.05,
                 mac=2, min_haplotypes=2, genetic_map=None, accessibility_bed=None,
                 min_ehh=0.05, gap_scale=20000, max_gap=200000, include_edges=False,
-                negative_fst='keep', window_size=13, use_threads=True, command=None):
+                negative_fst='keep', window_size=13, use_threads=True, command=None,
+                ancestral_fasta=None, ancestral_tsv=None, ancestral_version=None, ancestral_sha256=None):
     """Write pairwise raw values, site-level counts, sidecars and an inventory."""
     with ExitStack() as run:
         context = run.enter_context(report_failures(output_dir, 'compute', command, statistic=statistic))
         context['input_shard'] = str(zarr_dir)
         if statistic not in STATISTICS:
             raise InputError(f'Unsupported statistic: {statistic}')
+        if legacy and statistic == 'delta_daf':
+            raise InputError('delta_daf is unavailable in legacy mode')
+        if statistic != 'delta_daf' and any(x is not None for x in (
+                ancestral_fasta, ancestral_tsv, ancestral_version, ancestral_sha256)):
+            raise InputError('Ancestral inputs apply only to delta_daf')
         if metadata is not None and not isinstance(metadata, Mapping):
             raise InputError('Provenance must be an object')
         metadata = dict(metadata or {})
@@ -132,7 +141,6 @@ def compute_raw(zarr_dir, panel_file, output_dir, statistic='xpehh', *, assembly
         positions, refs, alts = data.positions[indices], data.refs[indices], data.alts[indices]
         keys = (positions, refs, alts)
         checksum = grid_checksum(assembly, data.chromosome, *keys)
-        counts, companion = _save_counts(stage, data, indices, checksum)
         frequency_source = ('INFO/AF' if af is not None else 'selected genotypes') if grid_rule != 'none' else 'no frequency cutoff'
         settings = {'statistic': statistic, 'grid_rule': grid_rule, 'frequency_source': frequency_source,
                     'min_haplotypes': None if legacy else min_haplotypes, 'legacy_v1_3_2': legacy,
@@ -140,6 +148,16 @@ def compute_raw(zarr_dir, panel_file, output_dir, statistic='xpehh', *, assembly
                     'mac': mac if grid_rule == 'union_mac' else None,
                     'operator': '>=' if grid_rule == 'union_mac' else ('>' if grid_rule != 'none' else None)}
         options = {'min_haplotypes': min_haplotypes, 'use_threads': use_threads}
+        extra = {}
+        if statistic == 'delta_daf':
+            direction, source, ancestry = ancestral_calls(
+                data, indices, fasta=ancestral_fasta, tsv=ancestral_tsv,
+                version=ancestral_version, expected_sha256=ancestral_sha256)
+            extra['ancestral_orientation'] = direction
+            options['ancestral_orientation'] = direction
+            settings.update(ancestral=source, value_definition='DAF_a - DAF_b',
+                            normalization_sites='both alleles observed across this population pair')
+        counts, companion = _save_counts(stage, data, indices, checksum, **extra)
         if statistic == 'xpehh':
             options.update(map_pos=map_positions(genetic_map, data.chromosome, positions) if genetic_map else None,
                            is_accessible=accessible_bases(accessibility_bed, data.chromosome, data.positions[-1]) if accessibility_bed else None,
@@ -171,6 +189,11 @@ def compute_raw(zarr_dir, panel_file, output_dir, statistic='xpehh', *, assembly
                       input_paths={'zarr': str(zarr_dir), 'panel': str(panel_file),
                                    'map_pos': str(genetic_map) if genetic_map else None,
                                    'is_accessible': str(accessibility_bed) if accessibility_bed else None})
+        if statistic == 'delta_daf':
+            record['ancestral_provenance'] = ancestry
+            record['input_checksums']['ancestral_source'] = ancestry['sha256']
+            if ancestral_fasta or ancestral_tsv:
+                record['input_paths']['ancestral_source'] = str(ancestral_fasta or ancestral_tsv)
         pairs = list(combinations(counts, 2))
         if legacy:
             pair_numbers = {p: i for i, p in enumerate(pairs, 1)}
@@ -195,7 +218,10 @@ def compute_raw(zarr_dir, panel_file, output_dir, statistic='xpehh', *, assembly
                 if statistic in ('xpehh', 'xpnsl'):
                     options.update(haplotypes_a=data.haplotypes(a, indices), haplotypes_b=data.haplotypes(b, indices))
                 result = compute_pair(statistic, positions, counts[a], counts[b], pair=(a, b), **options)
+                polymorphic = None
+                if statistic == 'delta_daf':
+                    polymorphic = pair_polymorphic(counts[a].ac, counts[a].an, counts[b].ac, counts[b].an)
                 _write_pair(stage, i, (a, b), record, result.values, result.status_code, result.start_index,
-                            result.end_index, keys)
+                            result.end_index, keys, polymorphic=polymorphic)
         context['pair'] = None
         write_inventory(stage)

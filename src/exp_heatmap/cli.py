@@ -1,6 +1,7 @@
 import click
 from exp_heatmap.vnext_cli import normalize_cmd, run_compute, run_normalize, scientific_options
 from exp_heatmap import __version__
+from exp_heatmap.vnext_stats import STATISTICS
 from exp_heatmap.logging import setup_logging, get_logger, _finalize_log_file
 
 CONTEXT_SETTINGS = dict(help_option_names=['-h', '--help'])
@@ -93,7 +94,7 @@ def filter_vcf_cmd(input_vcf, output, chrom, start, end, no_log, verbose):
 @click.option('-o', '--out', 'output', type=click.Path(), default='exp_heatmap', show_default=True, help='Prefix for all output files')
 @click.option('-s', '--start', type=int, required=True, help='Start position for the displayed region.')
 @click.option('-e', '--end', type=int, required=True, help='End position for the displayed region.')
-@click.option('-t', '--test', type=click.Choice(['xpehh', 'xpnsl', 'delta_tajima_d', 'hudson_fst']), default='xpehh', show_default=True, help='Statistical test to compute')
+@click.option('-t', '--test', type=click.Choice(STATISTICS), default='xpehh', show_default=True, help='Statistical test to compute')
 @click.option('-c', '--chunked', is_flag=True, help='Use chunked array to avoid memory exhaustion')
 @click.option('--title', type=str, help='Title of the heatmap')
 @click.option('--cmap', type=str, default='Blues', show_default=True, help='Matplotlib colormap for heatmap visualization')
@@ -188,7 +189,7 @@ def prepare_cmd(vcf_file, output, no_log, verbose, assembly):
 @click.argument('zarr_dir', type=click.Path(exists=True, readable=True, file_okay=False), required=True, metavar='<zarr_dir>')
 @click.argument('panel_file', type=click.Path(exists=True, readable=True, dir_okay=False), required=True, metavar='<panel_file>')
 @click.option('-o', '--out', 'output', type=click.Path(), default='output', show_default=True, help='Directory for output files')
-@click.option('-t', '--test', type=click.Choice(['xpehh', 'xpnsl', 'delta_tajima_d', 'hudson_fst']), default='xpehh', show_default=True, help='Statistical test to compute')
+@click.option('-t', '--test', type=click.Choice(STATISTICS), default='xpehh', show_default=True, help='Statistical test to compute')
 @click.option('-c', '--chunked', is_flag=True, help='Use chunked array to avoid memory exhaustion')
 @click.option('--no-log', is_flag=True, help='Disable logging to file')
 @click.option('--verbose', is_flag=True, help='Show detailed debug output in console')
