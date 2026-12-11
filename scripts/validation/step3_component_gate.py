@@ -80,6 +80,35 @@ def check_ordinal_ties(pair, expected):
             'sites_in_ties': int(counts[counts > 1].sum()), 'mismatches': mismatches}
 
 
+def check_population_counts(store, root):
+    directory = root / 'vnext-raw' / 'hudson_fst'
+    meta = json.loads((directory / 'pair-0001.json').read_text())['population_counts']
+    reference = directory / 'population-counts.npz'
+    if (sha256_file(reference) != meta['sha256'] or meta['grid_checksum'] != store.meta['count_grid_checksum']
+            or meta['AC_allele'] != 'ALT' or meta['axes'] != ['site', 'population']):
+        raise ValueError('Invalid archived allele-count reference')
+    mismatch = {}
+    with np.load(reference, allow_pickle=False) as expected:
+        names = expected['populations'].tolist()
+        if sorted(names) != sorted(store.meta['populations']) or len(set(names)) != len(names):
+            raise ValueError('Population identities differ in count reference')
+        for field in ('AC', 'AN', 'usable_haps'):
+            columns = expected[field]
+            if columns.shape != (len(store.pos), len(names)) or columns.dtype.kind not in 'iu':
+                raise ValueError(f'Invalid reference {field} matrix')
+            mismatch[field] = {}
+            for j, name in enumerate(names):
+                path = store.path / (store.meta['populations'][name]['prefix'] + '-counts.npz')
+                with np.load(path, allow_pickle=False) as stored:
+                    x = stored[field.lower()]
+                if x.ndim != 1 or len(x) != len(columns) or x.dtype.kind not in 'iu':
+                    raise ValueError(f'Invalid stored {name} {field} array')
+                mismatch[field][name] = int(np.count_nonzero(x != columns[:, j]))
+    return {'passed': not any(n for field in mismatch.values() for n in field.values()),
+            'reference_archive_sha256': meta['sha256'], 'rows_per_population': len(store.pos),
+            'populations': names, 'integer_mismatches': mismatch}
+
+
 def gate_stat(store, root, stat, pins):
     raw_dir, normalized_dir = (root / f'vnext-{stage}' / stat for stage in ('raw', 'normalized'))
     raw, normalized = (d / 'pair-0001.tsv' for d in (raw_dir, normalized_dir))
@@ -134,11 +163,12 @@ def main():
         audit['store_index_sha256'] = sha256_file(args.store / 'store.json')
         audit['genotype_checksum'] = store.meta['genotype_checksum']
         audit['manifest_checksum'] = store.meta['manifest_checksum']
+        audit['population_counts'] = check_population_counts(store, args.reference_root)
         for stat in ('xpehh', 'xpnsl', 'hudson_fst'):
             result = gate_stat(store, args.reference_root, stat, refs[stat])
             audit['statistics'][stat] = result
             print(f"{stat}: {'PASS' if result['passed'] else 'FAIL'}, {result['rows']:,} rows", flush=True)
-        audit['passed'] = all(r['passed'] for r in audit['statistics'].values())
+        audit['passed'] = audit['population_counts']['passed'] and all(r['passed'] for r in audit['statistics'].values())
     except Exception as exc:
         audit['error'] = str(exc)
         raise
