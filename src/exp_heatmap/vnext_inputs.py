@@ -68,7 +68,8 @@ class ChromosomeData:
         return result
 
 
-def read_chromosome(zarr_dir, panel_file, *, on_chromosome=None):
+def read_chromosome(zarr_dir, panel_file, *, on_chromosome=None, count_alleles=True):
+    """Read and fingerprint the selected genotypes, optionally reusing externally stored counts."""
     with input_data(zarr_dir):
         group = zarr.open_group(str(zarr_dir), mode='r')
     required = ('samples', 'calldata/GT', 'variants/CHROM', 'variants/POS', 'variants/REF', 'variants/ALT')
@@ -88,7 +89,7 @@ def read_chromosome(zarr_dir, panel_file, *, on_chromosome=None):
         on_chromosome(chromosome)
     cols = panel.zarr_index.to_numpy()
     all_samples = np.array_equal(cols, np.arange(gt.shape[1]))
-    by_pop = panel.groupby('pop', sort=True).indices
+    by_pop = panel.groupby('pop', sort=True).indices if count_alleles else {}
     arrays = {p: [np.empty(len(positions), dtype=np.int32) for _ in range(3)] for p in by_pop}
     refs = np.empty(len(positions), dtype='S1')
     alts = np.empty_like(refs)
@@ -107,6 +108,8 @@ def read_chromosome(zarr_dir, panel_file, *, on_chromosome=None):
             raise InputError('Expected biallelic SNPs with distinct A/C/G/T alleles. Run filter-vcf before prepare.')
         refs[section], alts[section] = ref, alt
         block = gt[section, :, :] if all_samples else gt.oindex[section, cols, :]
+        if not count_alleles and block.size and (block.min() < -1 or block.max() > 1):
+            raise InputError('Expected biallelic genotypes encoded as 0, 1 or missing (-1)')
         digest.update(np.ascontiguousarray(block, dtype=np.int8))
         for pop, local_samples in by_pop.items():
             c = count_population(block[:, local_samples, :])
