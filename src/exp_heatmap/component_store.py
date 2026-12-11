@@ -6,8 +6,9 @@ import sys
 from collections import OrderedDict
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
+from threading import RLock
 
 import allel
 from allel.stats.selection import compute_ihh_gaps, ihh_scan, nsl_scan
@@ -145,6 +146,15 @@ def _counts_payload(path, meta, population, fields):
     return arrays
 
 
+def _population_counts(path, meta, population):
+    arrays = _counts_payload(path, meta, population, ('ac', 'an', 'usable_haps'))
+    counts = PopulationCounts(*arrays)
+    # PopulationCounts may convert unsigned integer arrays to a signed representation.
+    for arr in (counts.ac, counts.an, counts.usable_haps):
+        arr.flags.writeable = False
+    return counts
+
+
 class _StoredCounts(Mapping):
     """Allow the grid selector to stream one population at a time."""
 
@@ -174,7 +184,7 @@ class CountStore:
         self.counts = _StoredCounts(self)
 
     def counts_for(self, population):
-        return PopulationCounts(*_counts_payload(self.path, self.meta, population, ('ac', 'an', 'usable_haps')))
+        return _population_counts(self.path, self.meta, population)
 
     def fst_view(self, *, frozen_grid=None, grid_checksum=None, arm=None):
         """A counts-only reader for a chromosome or one externally pinned arm."""
@@ -381,6 +391,7 @@ class ComponentStore:
         self.meta, self.checksum = read_record(self.path / 'store.json', STORE_FORMAT, ARM_FORMAT)
         self._capacity = cache_populations
         self._cache = OrderedDict()
+        self._cache_lock = RLock() if cache_populations else nullcontext()
         if self.meta['format'] == STORE_FORMAT:
             if counts_path is not None:
                 raise InputError('A stand-alone store owns its own counts')
@@ -417,7 +428,8 @@ class ComponentStore:
 
     def clear_cache(self):
         """Release all resident arrays. Subsequent population reads verify the disk payloads again."""
-        self._cache.clear()
+        with self._cache_lock:
+            self._cache.clear()
 
     def _entry(self, pop):
         if not self._capacity:
@@ -433,24 +445,26 @@ class ComponentStore:
     def counts_for(self, population):
         if population not in self._counts_meta['populations']:
             raise InputError(f'Population absent from count store: {population}')
-        entry = self._entry(population)
-        if 'counts' not in entry:
-            arrays = _counts_payload(self._counts_path, self._counts_meta, population, ('ac', 'an', 'usable_haps'))
-            entry['counts'] = PopulationCounts(*arrays)
-        return entry['counts']
+        with self._cache_lock:
+            entry = self._entry(population)
+            if 'counts' not in entry:
+                entry['counts'] = _population_counts(self._counts_path, self._counts_meta, population)
+            return entry['counts']
 
     def _hap_values(self, pop, stat):
-        entry = self._entry(pop)
-        if stat not in entry:
-            fields = HAP_STATS if self._capacity else (stat,)
-            prefix = self.meta['populations'][pop]['prefix']
-            totals = self._read(prefix + '-haplotypes.npz', fields)
-            for x in totals:
-                if x.shape != self.index.shape or x.dtype != np.float64:
-                    raise InputError(f'Invalid binary64 haplotype component for {pop}')
-                x.flags.writeable = False
-            entry.update(zip(fields, totals))
-        return entry[stat]
+        with self._cache_lock:
+            entry = self._entry(pop)
+            if stat not in entry:
+                fields = HAP_STATS if self._capacity else (stat,)
+                prefix = self.meta['populations'][pop]['prefix']
+                totals = self._read(prefix + '-haplotypes.npz', fields)
+                for x in totals:
+                    if x.shape != self.index.shape or x.dtype != np.float64:
+                        raise InputError(f'Invalid binary64 haplotype component for {pop}')
+                    x.flags.writeable = False
+                entry.update(zip(fields, totals))
+            return entry[stat]
+
 
     def _on_arm(self, statistic, fst_grid):
         if fst_grid not in ('all', 'arm') or statistic not in (*HAP_STATS, 'hudson_fst'):

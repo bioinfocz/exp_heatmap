@@ -106,13 +106,17 @@ def _catalog(record):
         _hash(record['counts_sha256'])
 
 
+def _invalid_constant(value):
+    raise ValueError(f'non-finite JSON number: {value}')
+
+
 def read_record(path, *formats):
     """Return the validated descriptor and SHA-256 of exactly the bytes parsed."""
     path = Path(path)
     with input_data(path):
         raw = path.read_bytes()
         try:
-            record = json.loads(raw)
+            record = json.loads(raw, parse_constant=_invalid_constant)
             if not isinstance(record, dict) or record.get('format') not in formats:
                 raise ValueError('missing or unsupported record format')
             if record['format'] == GRID_FORMAT:

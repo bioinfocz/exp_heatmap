@@ -346,3 +346,28 @@ def test_split_arm_cli_reads_genotypes_without_recounting(layout, tmp_path, monk
                            '--counts', counts, '--grid', grid, '--grid-sha256', pin, '--assembly', 'test',
                            '--arm', 'arm', '--population', 'B', '--workers', '2'])))
     assert list(cs.ComponentStore(store, pin, counts_path=counts).meta['populations']) == ['B']
+
+
+def test_concurrent_reader_verifies_each_resident_population_payload_once(layout, tmp_path, monkeypatch):
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
+
+    _, counts, _, pin = layout
+    arm = tmp_path / 'arm'
+    uncached = _build(layout, arm)
+    requests = [('xpehh', 'A', 'B'), ('xpnsl', 'B', 'C'), ('hudson_fst', 'C', 'A')] * 4
+    expected = [uncached.pair(*args) for args in requests]
+    cached = cs.ComponentStore(arm, pin, counts_path=counts, cache_populations=3)
+    reads = Counter()
+    original = cs._read_verified
+    def counted(path, checksum, fields):
+        reads[path.name] += 1
+        return original(path, checksum, fields)
+    monkeypatch.setattr(cs, '_read_verified', counted)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(cached.pair, *args) for args in requests]
+        actual = [future.result() for future in futures]
+    for pair, reference in zip(actual, expected):
+        assert_bits(pair.values, reference.values)
+        np.testing.assert_array_equal(pair.status_code, reference.status_code)
+    assert len(reads) == 6 and all(n == 1 for n in reads.values())
