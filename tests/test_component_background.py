@@ -137,7 +137,8 @@ def test_constant_and_empty_fits(raw, status, monkeypatch):
     result = SimpleNamespace(values=np.array(raw), status_code=np.array(status, dtype='u1'))
     meta = {'assembly': 'test', 'chromosome': '1', 'software': {}, 'manifest_checksum': 'a' * 64,
             'genotype_checksum': 'b' * 64, 'count_grid_checksum': 'c' * 64}
-    monkeypatch.setattr(bg.StoreRef, 'open', lambda self: SimpleNamespace(meta=meta, pair=lambda *a, **k: result))
+    monkeypatch.setattr(bg.StoreRef, 'open', lambda self: SimpleNamespace(
+        meta=meta, pair=lambda *a, **k: result, sample_count=lambda pop: 15))
     background = bg.fit_background([ref], 'hudson_fst', 'A', 'B', chromosomes=['1'])
     lower, upper, z = background.score(raw, status)
     ok = (result.status_code == 0) & np.isfinite(raw)
@@ -169,6 +170,37 @@ def test_exported_regions_plot_with_their_pooled_scores(autosomes, tmp_path, sta
         meta = json.loads((out / f'region-{i:04d}.json').read_text())
         assert meta['ranking_background']['grid_checksums'] == fitted.metadata['grid_checksums']
         assert meta['ranking_denominator'] == fitted.metadata['ranking_denominator'] > len(expected)
+        assert meta['population_sizes'] == {'A': 4, 'B': 4}
+        assert meta['populations_n_10_to_14'] == []
+
+
+@pytest.mark.parametrize('sizes,flagged', [((10, 14), ['A', 'B']), ((15, 10), ['B']), ((15, 16), [])])
+def test_pair_reports_flag_population_sizes_from_shared_counts(tmp_path, sizes, flagged):
+    # B can be absent from the haplotype pilot and still contribute to FST.
+    h = {p: np.tile([0, 1], (8, n)).astype('i1') for p, n in zip(('A', 'B'), sizes)}
+    h['B'][0, 2:] = -1  # missing copies at one site do not change the sample size
+    panel = pd.DataFrame({'sample': [f's{i}' for i in range(sum(sizes))], 'pop': np.repeat(['A', 'B'], sizes)})
+    data = SimpleNamespace(group=SimpleNamespace(attrs={'assembly': 'GRCh37'}), chromosome='2', panel=panel,
+                           positions=np.arange(1, 9, dtype='i4'), refs=np.full(8, b'A'), alts=np.full(8, b'C'),
+                           counts={p: count_population(x) for p, x in h.items()}, haplotypes=lambda p, idx: h[p][idx],
+                           manifest_checksum='e' * 64, genotype_checksum='a' * 64)
+    counts, grid, arm = (tmp_path / name for name in ('counts', 'grid', 'arm'))
+    meta = build_counts(data, 'GRCh37', counts)
+    pin = freeze_grid(data, 'GRCh37', np.ones(8, dtype=bool), grid, selection={'rule': 'fixed'})
+    build_arm(data, 'GRCh37', grid, pin, arm, counts_path=counts, arm='primary', populations=['A'], workers=1)
+    catalog = tmp_path / 'catalog.json'
+    row = {'chromosome': '2', 'counts_path': 'counts', 'count_grid_checksum': meta['count_grid_checksum']}
+    for kind in ('counts', 'arm'):
+        if kind == 'arm':
+            row.update(path='arm', grid_checksum=pin)
+        catalog.write_text(json.dumps({'chromosomes': [row]}))
+        out = tmp_path / f'report-{kind}'
+        bg.main([str(catalog), str(out), '--statistic', 'hudson_fst', '--population-a', 'A', '--population-b', 'B',
+                 '--chromosomes', '2'])
+        for name in ('background.json', 'chr2.json'):
+            report = json.loads((out / name).read_text())
+            assert report['population_sizes'] == dict(zip(('A', 'B'), sizes))
+            assert report['populations_n_10_to_14'] == flagged
 
 
 def test_cli_with_relative_catalog_and_failure_records(autosomes, tmp_path, monkeypatch):
@@ -252,4 +284,19 @@ def test_declared_dataset_release_must_agree_across_chromosomes(autosomes, monke
         return store
     monkeypatch.setattr(bg.StoreRef, 'open', open_store)
     with pytest.raises(InputError, match='dataset_release'):
+        bg.fit_background(refs[:2], 'hudson_fst', 'A', 'B', chromosomes=['1', '2'])
+
+
+def test_report_rejects_mixed_sample_sizes(autosomes, monkeypatch):
+    refs, _ = autosomes
+    original_open = bg.StoreRef.open
+
+    def open_store(ref):
+        store = original_open(ref)
+        if ref.chromosome == '2':
+            store.sample_count = lambda population: 14
+        return store
+
+    monkeypatch.setattr(bg.StoreRef, 'open', open_store)
+    with pytest.raises(InputError, match='population sizes on chromosome 2'):
         bg.fit_background(refs[:2], 'hudson_fst', 'A', 'B', chromosomes=['1', '2'])

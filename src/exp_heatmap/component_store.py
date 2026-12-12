@@ -237,6 +237,9 @@ class _FrequencyView:
             self.index, self.meta['frozen_grid'] = _locate_grid(shared, Path(grid), shared.meta['assembly'], pin)
             self.index.flags.writeable = False
 
+    def sample_count(self, population):
+        return self.meta['populations'][population]['sample_count']
+
     def _index(self, statistic, fst_grid):
         if statistic != 'hudson_fst':
             raise InputError('A counts-only background supports Hudson FST')
@@ -496,6 +499,10 @@ class ComponentStore:
                 entry.update(zip(fields, totals))
             return entry[stat]
 
+
+    def sample_count(self, population):
+        """Return the number of individuals, including populations outside the haplotype arm."""
+        return self._counts_meta['populations'][population]['sample_count']
 
     def _on_arm(self, statistic, fst_grid):
         if fst_grid not in ('all', 'arm') or statistic not in (*HAP_STATS, 'hudson_fst'):

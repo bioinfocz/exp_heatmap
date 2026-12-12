@@ -229,6 +229,7 @@ def fit_background(refs, statistic, a, b, *, chromosomes=None, fst_grid='all', m
                          f'unexpected {sorted(source.keys() - set(expected))}')
     ordered = sorted(source, key=int)
     counts, grids, inputs, snapshots = {}, {}, {}, {}
+    sizes = None
     pieces = []
     common = None
     for chrom in ordered:
@@ -239,6 +240,10 @@ def fit_background(refs, statistic, a, b, *, chromosomes=None, fst_grid='all', m
             raise InputError(f'Incompatible {", ".join(differences)} on chromosome {chrom} for {statistic}')
         common = cfg
         pair = store.pair(statistic, a, b, min_haplotypes=min_haplotypes, negative_fst=negative_fst, fst_grid=fst_grid)
+        current_sizes = {p: store.sample_count(p) for p in (a, b)}
+        if sizes is not None and current_sizes != sizes:
+            raise InputError(f'Inconsistent population sizes on chromosome {chrom}')
+        sizes = current_sizes
         eligible = pair.values[_eligible(pair.values, pair.status_code)]
         pieces.append(eligible)
         counts[chrom] = len(eligible)
@@ -253,6 +258,7 @@ def fit_background(refs, statistic, a, b, *, chromosomes=None, fst_grid='all', m
     zscore = _fit_zscore(pooled)
     rank, index = _rank_lookup(pooled, statistic)
     meta = {'population_a': a, 'population_b': b, 'statistic': statistic, 'fst_grid': fst_grid,
+            'population_sizes': sizes, 'populations_n_10_to_14': [p for p, n in sizes.items() if 10 <= n < 15],
             'min_haplotypes': int(min_haplotypes), 'negative_fst': negative_fst, 'configuration': common,
             'chromosomes': ordered, 'grid_checksums': grids, 'genotype_checksums': inputs, 'store_metadata_checksums': snapshots,
             'eligibility': 'finite raw value and status_code == 0', 'eligible_per_chromosome': counts,
@@ -268,7 +274,7 @@ def _export_sidecar(meta, output):
     settings = {key: meta[key] for key in ('configuration', 'statistic', 'min_haplotypes', 'genotype_checksums')}
     if meta['statistic'] == 'hudson_fst':
         settings.update(fst_grid=meta['fst_grid'], negative_fst=meta['negative_fst'])
-    record = {key: meta[key] for key in ('population_a', 'population_b', 'statistic',
+    record = {key: meta[key] for key in ('population_a', 'population_b', 'population_sizes', 'populations_n_10_to_14', 'statistic',
                                          'ranking_denominator', 'normalization_denominator')}
     record.update(output_stage='normalized', chromosome=chrom, row_count=output['rows'],
                   assembly=meta['configuration']['assembly'], grid_checksum=meta['grid_checksums'][chrom],
