@@ -145,6 +145,26 @@ def test_external_calls_override_without_backfill_and_pin_source(prepared, tmp_p
     assert m['grid_checksum'] != meta['grid_checksum']
 
 
+@pytest.mark.parametrize(('kind', 'payload'), [
+    ('fasta', b'invalid gzip header'),
+    ('tsv', b'\x1f\x8b\x08\x00' + bytes(6) + b'\x07' + bytes(10)),  # reserved DEFLATE block type
+])
+def test_corrupt_ancestry_is_an_input_error_and_can_be_retried(prepared, tmp_path, kind, payload):
+    source = tmp_path / f'ancestry.{kind}.gz'
+    source.write_bytes(payload)
+    dest = tmp_path / 'raw'
+    args = {f'ancestral_{kind}': source, 'ancestral_version': 'test'}
+    with pytest.raises(InputError, match=source.name):
+        compute_raw(*prepared, dest, 'delta_daf', **args)
+    assert not dest.exists()
+    assert not list(tmp_path.glob('*.failure.json'))
+
+    text = '>2\nAAAAAAAAAAAAA\n' if kind == 'fasta' else 'CHROM\tPOS\tREF\tALT\tAA\n2\t1\tA\tG\tA\n'
+    source.write_bytes(gzip.compress(text.encode('ascii')))
+    compute_raw(*prepared, dest, 'delta_daf', **args)
+    assert _read(dest)[0].delta_daf.iloc[0] == 1
+
+
 def test_input_contract_and_no_silent_fallback(prepared, tmp_path):
     path = tmp_path/'missing.fa'
     path.write_text('>chr2\nAAAAAAAAAAAAA\n')
