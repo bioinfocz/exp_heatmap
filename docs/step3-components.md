@@ -20,6 +20,8 @@ python -m exp_heatmap.component_store build-arm "$zarr" "$panel" arms/primary \
 
 Reuse `counts` when building another arm. The grid digest covers ordered assembly, chromosome, position, REF and ALT. Four workers run the forward and reverse scans of both statistics concurrently for one population at a time. `--workers 1` runs the same arithmetic serially. To expand a pilot into a new output directory, pass `--reuse-arm` with the previous arm's directory. The builder verifies compatible settings and stored integrations, then computes populations that are missing or had failed scans. The reader also accepts original stand-alone `build` outputs.
 
+The count and arm descriptors record a checksum of the sample IDs and populations in genotype column order. Reordering the rows of the panel file is safe because the reader aligns them by sample ID. If the genotype columns change, rebuild the counts and arms together. Existing stores are readable. When building from older counts that lack this checksum, the builder verifies the allele counts against the input genotypes. It recomputes integrations for any earlier arm without a sample order checksum.
+
 ## Read pairs
 
 ```python

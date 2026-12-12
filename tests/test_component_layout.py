@@ -197,6 +197,36 @@ def test_verified_population_cache_eviction_clear_and_immutability(layout, tmp_p
         cached.counts_for('A')
 
 
+@pytest.mark.parametrize('legacy', [False, True])
+def test_arm_checks_sample_ids_in_genotype_order(layout, tmp_path, legacy):
+    original, counts, grid, pin = layout
+    descriptor = counts / 'counts.json'
+    if legacy:
+        record = json.loads(descriptor.read_text())
+        record.pop('sample_order_checksum', None)
+        descriptor.write_text(json.dumps(record))
+
+    zarr_dir, panel = tmp_path / 'input.zarr', tmp_path / 'panel-9.tsv'
+    lines = panel.read_text().splitlines()
+    panel.write_text('\n'.join([lines[0], *reversed(lines[1:])]) + '\n')
+    aligned = read_chromosome(zarr_dir, panel, count_alleles=False)
+    cs.build_arm(aligned, 'test', grid, pin, tmp_path / 'aligned', counts_path=counts, arm='primary')
+
+    # Changing only the sample header preserves raw GT bytes and the sorted manifest.
+    group = zarr.open_group(str(zarr_dir), mode='a')
+    samples = group['samples'][:]
+    samples[[0, 4]] = samples[[4, 0]]
+    group['samples'][:] = samples
+    swapped = read_chromosome(zarr_dir, panel, count_alleles=False)
+    assert swapped.manifest_checksum == original.manifest_checksum
+    assert swapped.genotype_checksum == original.genotype_checksum
+    dest = tmp_path / 'swapped'
+    with pytest.raises(InputError, match='sample order|allele counts'):
+        cs.build_arm(swapped, 'test', grid, pin, dest, counts_path=counts,
+                     arm='primary', reuse_arm=tmp_path / 'aligned')
+    assert not dest.exists()
+
+
 def test_wrong_counts_same_grid_and_changed_phasing_rejected(layout, source, tmp_path):
     data, counts, grid, pin = layout
     dest = tmp_path / 'arm'

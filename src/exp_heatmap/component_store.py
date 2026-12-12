@@ -19,9 +19,9 @@ from .component_records import (ARM_FORMAT, COUNT_FORMAT, GRID_FORMAT, HAP_STATS
 from .normalize import _fit_ranks
 from .run_failure import report_failures
 from .vnext_inputs import accessible_bases, map_positions, read_chromosome
-from .vnext_io import InputError, grid_checksum, output_directory, sha256_file, validate_label, write_json
+from .vnext_io import InputError, grid_checksum, output_directory, scientific_hash, sha256_file, validate_label, write_json
 from .vnext_stats import (GRID_RULES, STATUS_CODES, PairResult, PopulationCounts,
-                          _integration_options, _positive_integer, compute_pair, select_grid)
+                          _integration_options, _positive_integer, compute_pair, count_population, select_grid)
 
 
 logger = logging.getLogger(__name__)
@@ -81,8 +81,11 @@ def _match_assembly(data, assembly):
 
 
 def _base_metadata(data, assembly, catalog_digest):
+    # read_panel aligns rows to the GT columns. The cross-chromosome manifest is sorted by ID.
+    sample_order = data.panel[['sample', 'pop']].values.tolist()
     return {'assembly': assembly, 'chromosome': data.chromosome, 'count_rows': len(data.positions),
             'count_grid_checksum': catalog_digest, 'manifest_checksum': data.manifest_checksum,
+            'sample_order_checksum': scientific_hash(sample_order),
             'genotype_checksum': data.genotype_checksum, 'software': {'numpy': np.__version__, 'scikit_allel': allel.__version__},
             'populations': {}, 'files': {}}
 
@@ -289,6 +292,24 @@ def _population_components(h, gaps, min_ehh, include_edges, executor=None):
     return totals, sorted(failed)
 
 
+def _check_sample_order(data, shared, sample_order_checksum):
+    if 'sample_order_checksum' in shared.meta:
+        if shared.meta['sample_order_checksum'] != sample_order_checksum:
+            raise InputError('Genotype sample order differs from the shared count store')
+        return
+
+    # Older stores pinned GT bytes and the sorted manifest separately. Check their
+    # actual population assignments before combining them with new integrations.
+    for pop in shared.meta['populations']:
+        saved = shared.counts_for(pop)
+        for start in range(0, len(data.positions), 32768):
+            stop = min(start + 32768, len(data.positions))
+            fresh = count_population(data.haplotypes(pop, np.arange(start, stop)))
+            for field in ('ac', 'an', 'usable_haps'):
+                if not np.array_equal(getattr(saved, field)[start:stop], getattr(fresh, field)):
+                    raise InputError(f'Stored allele counts disagree with the genotype sample order for {pop}')
+
+
 def _build(data, assembly, frozen_grid, expected_grid_checksum, destination, *, shared=None, arm=None,
            populations=None, workers=1, reuse_arm=None, map_path=None, accessible_path=None, min_ehh=0.05,
            gap_scale=20000, max_gap=200000, include_edges=False):
@@ -315,13 +336,15 @@ def _build(data, assembly, frozen_grid, expected_grid_checksum, destination, *, 
             raise InputError('Population sizes differ from the shared count store')
         catalog = shared.meta['count_grid_checksum']
         prefixes = {p: record['prefix'] for p, record in shared.meta['populations'].items()}
+    meta = _base_metadata(data, assembly, catalog)
+    if shared is not None:
+        _check_sample_order(data, shared, meta['sample_order_checksum'])
     idx, grid = _locate_grid(data, Path(frozen_grid), assembly, expected_grid_checksum)
     pos = data.positions[idx]
     genetic = map_positions(map_path, data.chromosome, pos) if map_path else None
     accessible = accessible_bases(accessible_path, data.chromosome, data.positions[-1]) if accessible_path else None
     genetic, accessible, effective = _integration_options(pos, genetic, accessible, min_ehh, gap_scale, max_gap)
     gaps = compute_ihh_gaps(pos, genetic, effective, max_gap, accessible)
-    meta = _base_metadata(data, assembly, catalog)
     meta.update(format=ARM_FORMAT if shared else STORE_FORMAT, persisted_representation='population_components',
                 status_codes=STATUS_CODES, haplotype_rows=len(idx), frozen_grid=grid,
                 integration=dict(min_ehh=min_ehh, gap_scale=gap_scale, max_gap=max_gap, include_edges=include_edges,
@@ -342,6 +365,11 @@ def _build(data, assembly, frozen_grid, expected_grid_checksum, destination, *, 
             previous = ComponentStore(reuse_arm, expected_grid_checksum, counts_path=shared.path)
             if any(previous.meta[k] != meta[k] for k in ('arm', 'frozen_grid', 'integration', 'software', 'counts_sha256')):
                 raise InputError('Reusable arm has a different configuration, grid or count store')
+            if 'sample_order_checksum' not in previous.meta:
+                logger.warning('Recomputing integrations because the earlier arm lacks a sample order checksum')
+                previous = None
+            elif previous.meta['sample_order_checksum'] != meta['sample_order_checksum']:
+                raise InputError('Reusable arm has a different genotype sample order')
         with ExitStack() as stack:
             executor = stack.enter_context(ThreadPoolExecutor(max_workers=workers)) if workers > 1 else None
             for pop in sorted(selected):
@@ -407,6 +435,9 @@ class ComponentStore:
                     or any(shared.meta[k] != self.meta[k] for k in identity)
                     or any(shared.meta.get(k) != self.meta.get(k) for k in ('dataset', 'dataset_release'))):
                 raise InputError('Arm does not match the pinned shared count store')
+            if ('sample_order_checksum' in shared.meta
+                    and shared.meta['sample_order_checksum'] != self.meta.get('sample_order_checksum')):
+                raise InputError('Arm sample order differs from the shared count store')
             for pop, record in self.meta['populations'].items():
                 other = shared.meta['populations'].get(pop, {})
                 if any(record[k] != other.get(k) for k in ('prefix', 'sample_count')):

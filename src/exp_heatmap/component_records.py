@@ -52,6 +52,8 @@ def _catalog(record):
         validate_label(record[key], key)
     for key in ('manifest_checksum', 'genotype_checksum', 'count_grid_checksum'):
         _hash(record[key])
+    if 'sample_order_checksum' in record:
+        _hash(record['sample_order_checksum'])
     _positive(record['count_rows'])
     if not isinstance(record['populations'], dict) or not record['populations']:
         raise ValueError('expected a nonempty population index')
