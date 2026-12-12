@@ -12,6 +12,7 @@ import pytest
 from exp_heatmap import component_background as bg
 from exp_heatmap.component_store import build_arm, build_counts, freeze_grid
 from exp_heatmap.normalize import ASC, DESC, ZSCORE, normalize
+from exp_heatmap.plot import create_plot_input
 from exp_heatmap.vnext_io import InputError
 from exp_heatmap.vnext_stats import compute_pair, count_population
 
@@ -145,6 +146,29 @@ def test_constant_and_empty_fits(raw, status, monkeypatch):
         assert np.isnan(tail[~ok]).all()
         if ok.any():
             assert_bits(tail[ok], [-np.log10(1 / ok.sum())] * ok.sum())
+
+
+@pytest.mark.parametrize('stat', ['xpehh', 'xpnsl', 'hudson_fst'])
+def test_exported_regions_plot_with_their_pooled_scores(autosomes, tmp_path, stat):
+    refs, _ = autosomes
+    catalog, out = tmp_path / 'catalog.json', tmp_path / 'regions'
+    catalog.write_text(json.dumps({'chromosomes': [
+        {'chromosome': r.chromosome, 'path': str(r.path), 'counts_path': str(r.counts_path),
+         'grid_checksum': r.grid_checksum, 'count_grid_checksum': r.count_grid_checksum}
+        for r in refs[:2]
+    ]}))
+    bg.main([str(catalog), str(out), '--statistic', stat, '--population-a', 'A', '--population-b', 'B',
+             '--chromosomes', '1', '2', '--region', '1', '10', '120', '--region', '1', '170', '230'])
+    fitted = bg.fit_background(refs[:2], stat, 'A', 'B', chromosomes=['1', '2'])
+    for i, (start, end) in enumerate([(10, 120), (170, 230)], 1):
+        frame = create_plot_input(out, start, end, chrom='chr1')
+        expected = fitted.region('1', start, end)
+        assert frame.columns.tolist() == expected.variant_pos.tolist()
+        assert_bits(frame.loc['A_B'], expected[DESC])
+        assert_bits(frame.loc['B_A'], expected[DESC if stat == 'hudson_fst' else ASC])
+        meta = json.loads((out / f'region-{i:04d}.json').read_text())
+        assert meta['ranking_background']['grid_checksums'] == fitted.metadata['grid_checksums']
+        assert meta['ranking_denominator'] == fitted.metadata['ranking_denominator'] > len(expected)
 
 
 def test_cli_with_relative_catalog_and_failure_records(autosomes, tmp_path, monkeypatch):

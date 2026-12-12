@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from .component_store import ComponentStore, CountStore, HAP_STATS
-from .normalize import ASC, DESC, ZSCORE, _fit_ranks, _fit_zscore
+from .normalize import ASC, DESC, RANK, ZSCORE, _fit_ranks, _fit_zscore
 from .run_failure import report_failures
 from .vnext_io import InputError, input_data, output_directory, scientific_hash, validate_label, write_json
 from .vnext_stats import _positive_integer
@@ -260,6 +260,25 @@ def fit_background(refs, statistic, a, b, *, chromosomes=None, fst_grid='all', m
     return PairBackground(source, snapshots, meta, rank, zscore)
 
 
+def _export_sidecar(meta, output):
+    """Keep the original scoring background when a TSV contains just one interval."""
+    chrom = output['chromosome']
+    background = {key: meta[key] for key in ('chromosomes', 'grid_checksums', 'eligible_per_chromosome', 'eligibility')}
+    background['total_eligible'] = meta['ranking_denominator']
+    settings = {key: meta[key] for key in ('configuration', 'statistic', 'min_haplotypes', 'genotype_checksums')}
+    if meta['statistic'] == 'hudson_fst':
+        settings.update(fst_grid=meta['fst_grid'], negative_fst=meta['negative_fst'])
+    record = {key: meta[key] for key in ('population_a', 'population_b', 'statistic',
+                                         'ranking_denominator', 'normalization_denominator')}
+    record.update(output_stage='normalized', chromosome=chrom, row_count=output['rows'],
+                  assembly=meta['configuration']['assembly'], grid_checksum=meta['grid_checksums'][chrom],
+                  scientific_config_hash=scientific_hash(settings), ranking_background=background,
+                  normalization_methods=[RANK, ZSCORE], settings=settings)
+    if output['start'] is not None:
+        record['exported_region'] = [output['start'], output['end']]
+    return record
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('catalog', type=Path, help='JSON object with a chromosomes array of arm or counts-only records')
@@ -281,17 +300,21 @@ def main(argv=None):
                 background = fit_background(refs, args.statistic, args.population_a, args.population_b,
                                             chromosomes=args.chromosomes, fst_grid=args.fst_grid,
                                             min_haplotypes=args.min_haplotypes, negative_fst=args.negative_fst)
+                metadata = background.metadata
                 with input_data('requested regions'):
                     regions = [(c, int(left), int(right)) for c, left, right in args.region] if args.region else [
-                        (c, None, None) for c in background.metadata['chromosomes']]
+                        (c, None, None) for c in metadata['chromosomes']]
                 outputs = []
                 for i, (chrom, left, right) in enumerate(regions, 1):
                     context['chromosome'] = _autosome(chrom)
                     frame = background.region(chrom, left, right)
                     filename = f'chr{context["chromosome"]}.tsv' if not args.region else f'region-{i:04d}.tsv'
-                    frame.to_csv(out / filename, sep='\t', index=False)
-                    outputs.append({'file': filename, 'chromosome': context['chromosome'], 'start': left, 'end': right, 'rows': len(frame)})
-                write_json(out / 'background.json', dict(background.metadata, outputs=outputs))
+                    path = out / filename
+                    frame.to_csv(path, sep='\t', index=False)
+                    output = {'file': filename, 'chromosome': context['chromosome'], 'start': left, 'end': right, 'rows': len(frame)}
+                    write_json(path.with_suffix('.json'), _export_sidecar(metadata, output))
+                    outputs.append(output)
+                write_json(out / 'background.json', dict(metadata, outputs=outputs))
     except InputError as exc:
         parser.exit(2, f'{parser.prog}: {exc}\n')
 
