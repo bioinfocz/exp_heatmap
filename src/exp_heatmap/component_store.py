@@ -7,6 +7,7 @@ from collections import OrderedDict
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext
+from functools import lru_cache, partial
 from pathlib import Path
 from threading import RLock
 
@@ -175,7 +176,10 @@ class _StoredCounts(Mapping):
 
 
 class CountStore:
-    def __init__(self, path, expected_count_grid_checksum=None):
+    """Optionally share a bounded set of immutable counts across arms on this chromosome."""
+    def __init__(self, path, expected_count_grid_checksum=None, *, cache_populations=0):
+        if type(cache_populations) is not int or cache_populations < 0:
+            raise InputError('cache_populations must be a nonnegative population count')
         self.path = Path(path)
         self.meta, self.checksum = read_record(self.path / 'counts.json', COUNT_FORMAT)
         self.positions, self.refs, self.alts = _read_verified(self.path / 'markers.npz', self.meta['files']['markers.npz'],
@@ -185,9 +189,14 @@ class CountStore:
         self.genotype_checksum = self.meta['genotype_checksum']
         self.manifest_checksum = self.meta['manifest_checksum']
         self.counts = _StoredCounts(self)
+        self._capacity = cache_populations
+        self._load = lru_cache(maxsize=cache_populations)(partial(_population_counts, self.path, self.meta))
 
     def counts_for(self, population):
-        return _population_counts(self.path, self.meta, population)
+        return self._load(population)
+
+    def clear_cache(self):
+        self._load.cache_clear()
 
     def fst_view(self, *, frozen_grid=None, grid_checksum=None, arm=None):
         """A counts-only reader for a chromosome or one externally pinned arm."""
@@ -422,6 +431,7 @@ class ComponentStore:
         self.meta, self.checksum = read_record(self.path / 'store.json', STORE_FORMAT, ARM_FORMAT)
         self._capacity = cache_populations
         self._cache = OrderedDict()
+        self._shared_cache = None
         self._cache_lock = RLock() if cache_populations else nullcontext()
         if self.meta['format'] == STORE_FORMAT:
             if counts_path is not None:
@@ -432,7 +442,12 @@ class ComponentStore:
         else:
             if counts_path is None:
                 raise InputError('Opening a split arm requires counts_path for the shared chromosome counts')
-            shared = CountStore(counts_path, expected_count_grid_checksum)
+            if isinstance(counts_path, CountStore):
+                shared = counts_path
+                if expected_count_grid_checksum and shared.meta['count_grid_checksum'] != expected_count_grid_checksum:
+                    raise InputError('Shared count marker checksum mismatch')
+            else:
+                shared = CountStore(counts_path, expected_count_grid_checksum)
             identity = ('assembly', 'chromosome', 'count_grid_checksum', 'count_rows', 'manifest_checksum', 'genotype_checksum')
             if (shared.checksum != self.meta['counts_sha256']
                     or any(shared.meta[k] != self.meta[k] for k in identity)
@@ -446,6 +461,8 @@ class ComponentStore:
                 if any(record[k] != other.get(k) for k in ('prefix', 'sample_count')):
                     raise InputError(f'Arm population {pop} differs from the shared count catalog')
             self._counts_path, self._counts_meta = shared.path, shared.meta
+            if shared._capacity:
+                self._shared_cache = shared
             self.pos, self.ref, self.alt = shared.positions, shared.refs, shared.alts
             self.index, = self._read('index.npz', ('hap_index',))
         idx = self.index
@@ -461,9 +478,11 @@ class ComponentStore:
         return _read_verified(self.path / name, self.meta['files'][name], fields)
 
     def clear_cache(self):
-        """Release all resident arrays. Subsequent population reads verify the disk payloads again."""
+        """Release this arm's resident arrays and any shared count cache for its chromosome."""
         with self._cache_lock:
             self._cache.clear()
+            if self._shared_cache is not None:
+                self._shared_cache.clear_cache()
 
     def _entry(self, pop):
         if not self._capacity:
@@ -479,6 +498,8 @@ class ComponentStore:
     def counts_for(self, population):
         if population not in self._counts_meta['populations']:
             raise InputError(f'Population absent from count store: {population}')
+        if self._shared_cache is not None:
+            return self._shared_cache.counts_for(population)
         with self._cache_lock:
             entry = self._entry(population)
             if 'counts' not in entry:
@@ -530,26 +551,32 @@ class ComponentStore:
         insufficient = np.zeros(len(sites), dtype=bool)
         totals = []
         for pop in (a, b):
-            if self._capacity:
+            if self._capacity or self._shared_cache is not None:
                 usable = self.counts_for(pop).usable_haps
             else:
                 usable, = _counts_payload(self._counts_path, self._counts_meta, pop, ('usable_haps',))
             insufficient |= usable[selected] < max(2, min_haplotypes)
             totals.append(self._hap_values(pop, statistic)[site_slice])
-        status = np.zeros(len(sites), dtype=np.uint8)
-        if any(statistic in catalog['populations'][p]['failed_scans'] for p in (a, b)):
-            values = np.full(len(sites), np.nan)
-            status[:] = STATUS_CODES['computation_failed']
-        else:
-            with np.errstate(divide='ignore', invalid='ignore'):
-                values = np.log(totals[0] / totals[1])
-            status[np.isinf(values)] = STATUS_CODES['infinite_score']
-            status[np.isnan(values)] = STATUS_CODES['nan_unattributed']
-        status[insufficient] = STATUS_CODES['insufficient_haplotypes']
-        if mask is not None:
-            status[mask] = STATUS_CODES['masked']
-        values[status != 0] = np.nan
-        return PairResult(values, status, sites, sites)
+        failed = any(statistic in catalog['populations'][p]['failed_scans'] for p in (a, b))
+        return _haplotype_pair(totals, sites, insufficient, failed, mask)
+
+
+def _haplotype_pair(totals, sites, insufficient, failed, mask=None):
+    """Apply the same orientation and status precedence to full and resampled populations."""
+    status = np.zeros(len(sites), dtype=np.uint8)
+    if failed:
+        values = np.full(len(sites), np.nan)
+        status[:] = STATUS_CODES['computation_failed']
+    else:
+        with np.errstate(divide='ignore', invalid='ignore'):
+            values = np.log(totals[0] / totals[1])
+        status[np.isinf(values)] = STATUS_CODES['infinite_score']
+        status[np.isnan(values)] = STATUS_CODES['nan_unattributed']
+    status[insufficient] = STATUS_CODES['insufficient_haplotypes']
+    if mask is not None:
+        status[mask] = STATUS_CODES['masked']
+    values[status != 0] = np.nan
+    return PairResult(values, status, sites, sites)
 
 
 def chromosome_rank_tails(pair):

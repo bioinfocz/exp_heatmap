@@ -69,6 +69,28 @@ def test_two_arm_files_and_fst_with_count_only_population(layout, tmp_path):
         assert 'hap_index' not in archive.files
 
 
+def test_shared_pair_cache_reuses_counts_across_arms_with_bounded_eviction(layout, tmp_path):
+    _, counts, _, pin = layout
+    with pytest.raises(InputError):
+        cs.CountStore(counts, cache_populations=-1)
+    shared = cs.CountStore(counts, cache_populations=2)
+    paths = [tmp_path / 'arm-a', tmp_path / 'arm-b']
+    for path in paths:
+        _build(layout, path)
+    left, right = [cs.ComponentStore(path, pin, counts_path=shared, cache_populations=2) for path in paths]
+    original = left.counts_for('A')
+    assert right.counts_for('A') is original and not original.ac.flags.writeable
+    left.pair('xpehh', 'A', 'B')
+    right.pair('hudson_fst', 'A', 'B')
+    assert right.counts_for('A') is original
+    left.counts_for('B')
+    right.counts_for('C')
+    assert shared.counts_for('A') is not original
+    saved = left.counts_for('B')
+    right.clear_cache()
+    assert left.counts_for('B') is not saved
+
+
 def test_count_store_fst_on_an_external_grid_before_any_haplotype_build(layout, tmp_path):
     data, counts, _, _ = layout
     store = cs.CountStore(counts)
