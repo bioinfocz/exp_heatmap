@@ -629,7 +629,7 @@ def _read_pair_region(path, sidecar, rank_mode, start, end, chrom):
     min_pos = max_pos = None
     slices = []
 
-    for block in pd.read_csv(path, sep="\t", usecols=cols, chunksize=PLOT_READ_CHUNK,
+    for block in pd.read_csv(path, sep="\t", usecols=cols, chunksize=PLOT_READ_CHUNK, float_precision="round_trip",
                              dtype={label_col: str} if label_col else None):
         if label_col:
             labels = block[label_col]
@@ -758,6 +758,10 @@ def create_plot_input(
             segment_file, sidecar, rank_mode, start, end, chrom
         )
         if chrom is not None and file_range is None:
+            continue
+        # A component export can contain several intervals for the same pair.
+        # Keep duplicate-pair checks for all files contributing to this plot.
+        if sliced.empty and sidecar is not None and "exported_region" in sidecar["raw"]:
             continue
 
         if norm_chrom is not None:

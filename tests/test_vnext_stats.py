@@ -23,6 +23,22 @@ def test_called_alleles_include_partial_genotypes_and_exclude_missing():
         stats.count_population(gt)
 
 
+def test_inclusive_selectors_and_legacy_boundaries():
+    pop = counts([1, 19, 0, 1, 2, 1, 0, 1, 1, 1], [20, 20, 0, 21, 40, 100, 10, 1, 99, 101])
+    source = {'x': pop}
+    for rule in ('uniform_maf', 'union_maf'):
+        assert not stats.select_grid(source, rule).keep.any()
+        inclusive = stats.select_grid(source, rule, maf_operator='>=')
+        assert np.flatnonzero(inclusive.keep).tolist() == [0, 1, 4]
+        one_percent = stats.select_grid(source, rule, threshold=.01, maf_operator='>=')
+        assert np.flatnonzero(one_percent.keep).tolist() == [0, 1, 3, 4, 5, 8]
+    assert np.flatnonzero(stats.select_grid(source, 'union_mac', mac=2).keep).tolist() == [4]
+    with pytest.raises(stats.InputError, match='Only MAF'):
+        stats.select_grid(source, 'legacy_alt_af', maf_operator='>=')
+    with pytest.raises(stats.InputError, match='precision'):
+        stats.minimum_maf(pop.ac, pop.an, 1, 10**20)
+
+
 def test_grid_sensitivity_handles_fixed_differences_singletons_and_boundary_values():
     # Site 5 has frequencies 19/20 and 9/10. Each population carries one minor
     # copy. Only the inclusive difference clause admits this exact 5% spread.
