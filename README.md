@@ -66,6 +66,10 @@ The sidecar records the scientific settings, input digests and run metadata. Its
 
 The optional provenance JSON accepts `dataset`, `dataset_release`, `individual_manifest_version`, `qc_policy`, `relatedness_policy`, `population_label_source`, `input_checksums`, `question`, and a `seed` with its exact `seed_expression`. [Example provenance and commands](scripts/validation/step2_run.py)
 
+### Reusing the same populations across many pairs
+
+The [population component guide](docs/step3-components.md) shows how to store allele counts once per chromosome, scan each population once per marker grid for XP-EHH and XP-nSL, and reconstruct pairwise results on demand. It includes a chromosome 2 example and explains how to rank regions against all 22 autosomes.
+
 ### Diagnosing a failed run
 
 An otherwise eligible Hudson FST site with a zero denominator receives status 3. When a statistic backend raises a recoverable arithmetic error, the log names the pair, affected eligible rows receive status 6, and the other pairs can finish. Input and configuration errors identify the setting or file to correct.
