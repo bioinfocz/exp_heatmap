@@ -1,6 +1,7 @@
 """Portable provenance and atomic publication of one ExP result directory."""
 
 import csv
+import gzip
 import hashlib
 import json
 import logging
@@ -8,6 +9,7 @@ import os
 import shutil
 import tempfile
 import sys
+import zlib
 from contextlib import contextmanager, suppress
 from zipfile import BadZipFile
 from pathlib import Path
@@ -24,7 +26,7 @@ def input_data(source):
         yield
     except InputError:
         raise
-    except (ValueError, FileNotFoundError, IsADirectoryError, EOFError, BadZipFile) as exc:
+    except (ValueError, FileNotFoundError, IsADirectoryError, EOFError, BadZipFile, gzip.BadGzipFile, zlib.error) as exc:
         raise InputError(f'Invalid input {source}: {exc}') from exc
 
 

@@ -25,7 +25,7 @@ STATUS_CODES = {
 }
 
 GRID_RULES = ("none", "legacy_alt_af", "uniform_maf", "union_maf", "union_mac", "hybrid")
-STATISTICS = ("xpehh", "xpnsl", "hudson_fst", "delta_tajima_d")
+STATISTICS = ("xpehh", "xpnsl", "hudson_fst", "delta_tajima_d", "delta_daf")
 
 
 @dataclass(frozen=True)
@@ -241,15 +241,31 @@ def _integration_options(positions, map_pos, is_accessible, min_ehh, gap_scale, 
     return map_pos, is_accessible, gap_scale
 
 
+def pair_polymorphic(ac_a, an_a, ac_b, an_b):
+    """Both alleles occur somewhere in the pair, including opposite fixation."""
+    return ((ac_a > 0) | (ac_b > 0)) & ((ac_a < an_a) | (ac_b < an_b))
+
+
+def _delta_daf(a, b, orientation):
+    # Subtract integer cross-products before division so equal fractions stay
+    # exactly tied even when called sample sizes or ancestral states differ.
+    if any(np.any(c.an > np.iinfo(np.int32).max) for c in (a, b)):
+        raise InputError("delta_daf requires allele numbers in the int32 count range")
+    an_a, an_b = a.an.astype(np.int64), b.an.astype(np.int64)
+    num = a.ac.astype(np.int64) * an_b - b.ac.astype(np.int64) * an_a
+    den = an_a * an_b
+    return np.divide(num * orientation, den, out=np.full(len(num), np.nan), where=den > 0)
+
+
 def compute_pair(
     statistic, positions, counts_a, counts_b, *, haplotypes_a=None, haplotypes_b=None,
     min_haplotypes=2, map_pos=None, is_accessible=None, min_ehh=0.05, gap_scale=20000,
     max_gap=200000, include_edges=False, use_threads=True, negative_fst="keep",
-    window_size=13, masked_sites=None, pair=None,
+    window_size=13, masked_sites=None, pair=None, ancestral_orientation=None,
 ):
     """Compute one raw statistic on a preselected common marker grid.
 
-    The pair direction is A over B (haplotypes) or A minus B (Tajima's D).
+    The pair direction is A over B (haplotypes) or A minus B (DAF or Tajima's D).
     A reporting mask or focal-site call floor leaves the common scan grid intact.
     Missing haplotype alleles use scikit-allel's scan convention. The backend
     continues shared suffixes through a missing call. Frequency statistics use
@@ -273,6 +289,15 @@ def compute_pair(
         masked_sites = np.asarray(masked_sites)
         if masked_sites.dtype.kind != "b" or masked_sites.shape != (n,):
             raise InputError("masked_sites must be a boolean on the selected site grid")
+
+    if statistic == "delta_daf":
+        direction = np.asarray(ancestral_orientation)
+        if (direction.shape != (n,) or direction.dtype.kind != "i"
+                or not np.isin(direction, (-1, 0, 1)).all()):
+            raise InputError("Expected +1 (REF ancestral), -1 (ALT ancestral) or 0 (unknown) per site")
+        masked_sites = masked_sites | (direction == 0)
+    elif ancestral_orientation is not None:
+        raise InputError("Ancestral orientation applies only to delta_daf")
 
     min_copies = max(2, min_haplotypes)
     hap_stat = statistic in ("xpehh", "xpnsl")
@@ -310,6 +335,8 @@ def compute_pair(
                     )
                 elif statistic == "xpnsl":
                     values = allel.xpnsl(h1, h2, use_threads=use_threads)
+                elif statistic == "delta_daf":
+                    values = _delta_daf(counts_a, counts_b, direction)
                 elif statistic == "hudson_fst":
                     num, den = allel.hudson_fst(counts_a.as_allele_counts(), counts_b.as_allele_counts())
                     np.divide(num, den, out=values, where=den != 0)

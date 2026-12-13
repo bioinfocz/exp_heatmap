@@ -57,7 +57,10 @@ def prepare(recode_file: str, zarr_dir: str, assembly=None) -> None:
         if assembly is not None:
             validate_label(assembly, 'assembly')
         with output_directory(zarr_dir) as stage:
-            allel.vcf_to_zarr(recode_file, str(stage), fields="*", log=log_writer)
+            # A scalar string silently truncates an ambiguous AA=A,G to A.
+            # Keep a second slot to detect multiple calls even for Number=1.
+            allel.vcf_to_zarr(recode_file, str(stage), fields="*", log=log_writer,
+                              numbers={'variants/AA': 2})
             group = zarr.open_group(str(stage), mode="r+")
             group.attrs['source_vcf_sha256'] = sha256_file(recode_file)
             if assembly is not None:

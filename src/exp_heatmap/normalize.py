@@ -13,7 +13,7 @@ import pandas as pd
 
 from .run_failure import report_failures
 from .vnext_io import InputError, input_data, grid_checksum, output_directory, run_provenance, scientific_hash, sha256_file, write_inventory, write_json
-from .vnext_stats import STATUS_CODES
+from .vnext_stats import STATUS_CODES, pair_polymorphic
 
 
 RANK = "empirical_rank_score"
@@ -76,6 +76,8 @@ def _read_shard(path, context):
     with input_data(path):
         columns = pd.read_csv(path, sep='\t', nrows=0).columns.tolist()
     missing = {'CHROM', 'variant_pos', 'status_code', meta['statistic']} - set(columns)
+    if meta['statistic'] == 'delta_daf' and 'pair_polymorphic' not in columns:
+        missing.add('pair_polymorphic')
     if missing:
         raise InputError(f'Missing raw statistic columns {sorted(missing)} in {path}')
     if {ASC, DESC, ZSCORE}.intersection(columns):
@@ -110,7 +112,7 @@ def _chunks(shard, usecols=None):
     # Preserve text values such as population/contig IDs named "NA" or "01".
     types = dict.fromkeys(shard.columns, str)
     types.update({stat: 'float64', 'variant_pos': 'int64', 'window_start': 'int64',
-                  'window_end': 'int64', 'status_code': 'int64'})
+                  'window_end': 'int64', 'status_code': 'int64', 'pair_polymorphic': 'int64'})
     def decoded_chunks(reader):
         with input_data(shard.path):
             yield from reader
@@ -172,6 +174,14 @@ def _expected_markers(shard, verified, checksums):
         if str(archive['CHROM']) != chromosome or str(archive['grid_checksum']) != declared:
             raise InputError(f'Population counts grid differs from the declared chromosome/grid in {shard.path}')
         pos, ref, alt = (archive[name] for name in ('variant_pos', 'REF', 'ALT'))
+        markers = {'variant_pos': pos, 'REF': ref, 'ALT': alt}
+        if shard.meta['statistic'] == 'delta_daf':
+            if not {'populations', 'AC', 'AN'} <= set(archive.files):
+                raise InputError(f'Missing allele counts for delta_daf in {source}')
+            pops = archive['populations'].tolist()
+            a, b = (pops.index(shard.meta[key]) for key in ('population_a', 'population_b'))
+            ac, an = archive['AC'], archive['AN']
+            markers['pair_polymorphic'] = pair_polymorphic(ac[:, a], an[:, a], ac[:, b], an[:, b])
     key = source, shard.meta['assembly'], chromosome
     if key not in verified:
         with input_data(source):
@@ -179,7 +189,7 @@ def _expected_markers(shard, verified, checksums):
     if verified[key] != declared:
         raise InputError(f'Population counts marker identities disagree with grid checksum in {shard.path}')
     if shard.meta['statistic'] != 'delta_tajima_d':
-        return {'variant_pos': pos, 'REF': ref, 'ALT': alt}
+        return markers
     k = shard.meta.get('settings', {}).get('window_size')
     if type(k) is not int or k < 1:
         raise InputError(f'Declare the SNP window size in {shard.path.with_suffix(".json")}')
@@ -191,6 +201,17 @@ def _expected_markers(shard, verified, checksums):
 
 def _single_chrom(chromosomes):
     return next(iter(chromosomes)) if len(chromosomes) == 1 else None
+
+
+def _eligible(frame, statistic):
+    raw = frame[statistic].to_numpy()
+    eligible = (frame['status_code'].to_numpy() == 0) & np.isfinite(raw)
+    if statistic == 'delta_daf':
+        polymorphic = frame['pair_polymorphic'].to_numpy()
+        if not np.isin(polymorphic, (0, 1)).all():
+            raise InputError('pair_polymorphic must be 0 or 1')
+        eligible &= polymorphic == 1
+    return eligible
 
 
 def _fit(shards, statistic, verified_grids, checksums, context):
@@ -206,7 +227,7 @@ def _fit(shards, statistic, verified_grids, checksums, context):
             counts[chrom] = np.zeros(len(STATUS_CODES), dtype=np.int64)
             eligible[chrom] = 0
         keys = {'CHROM', 'variant_pos', 'REF', 'ALT', 'window_start', 'window_end',
-                'population_a', 'population_b', 'status_code', statistic}
+                'population_a', 'population_b', 'status_code', 'pair_polymorphic', statistic}
         with _chunks(shard, usecols=keys.intersection(shard.columns)) as chunks:
             for frame in chunks:
                 if expected is not None:
@@ -231,7 +252,7 @@ def _fit(shards, statistic, verified_grids, checksums, context):
                         raise InputError(f'Unknown status_code in {shard.path}')
                     counts[chrom] += np.bincount(status, minlength=len(STATUS_CODES))
                     raw = block[statistic].to_numpy()
-                    valid = raw[(status == 0) & np.isfinite(raw)]
+                    valid = raw[_eligible(block, statistic)]
                     eligible[chrom] += valid.size
                     if valid.size:
                         pieces.append(valid)
@@ -310,7 +331,7 @@ METHODS = tuple(TRANSFORMS)
 
 def _transform(frame, statistic, scorers):
     raw = frame[statistic].to_numpy()
-    eligible = (frame['status_code'].to_numpy() == 0) & np.isfinite(raw)
+    eligible = _eligible(frame, statistic)
     x = raw[eligible]
     for columns, score in scorers:
         for column, scores in zip(columns, score(x), strict=True):
@@ -365,6 +386,7 @@ def normalize(inputs, output_dir, methods=METHODS, *, command=None):
         groups = defaultdict(list)
         backgrounds = defaultdict(dict)
         config = {}
+        ancestry_by_chrom = {}
         software_versions = defaultdict(dict)
         paths = _paths(inputs)
         execution = dict(run_provenance(command), output=str(Path(output_dir).resolve()), methods=list(methods))
@@ -382,6 +404,14 @@ def normalize(inputs, output_dir, methods=METHODS, *, command=None):
                 version = shard.meta.get('software_versions', {}).get(software)
                 if version is not None and software_versions[stat].setdefault(software, version) != version:
                     raise InputError(f'Incompatible {software} versions for shared {stat} background')
+            if stat == 'delta_daf':
+                provenance = shard.meta.get('ancestral_provenance')
+                if not isinstance(provenance, dict) or len(shard.grids) != 1:
+                    raise InputError(f'Expected one ancestral source per chromosome in {shard.path}')
+                chrom = next(iter(shard.grids))
+                fingerprint = provenance.get('orientation_sha256')
+                if not fingerprint or ancestry_by_chrom.setdefault(chrom, fingerprint) != fingerprint:
+                    raise InputError(f'Missing or conflicting ancestral orientations on chromosome {chrom}')
             for chrom, checksum in shard.grids.items():
                 if backgrounds[stat].setdefault(chrom, checksum) != checksum:
                     raise InputError(f'Incompatible {stat} grid checksum on chromosome {chrom} in {shard.path}')
@@ -409,6 +439,9 @@ def normalize(inputs, output_dir, methods=METHODS, *, command=None):
             group_run = dict(execution, inputs=[str(s.path) for s in shards])
             background = {'chromosomes': sorted(grids), 'grid_checksums': grids, 'eligible_per_chromosome': eligible,
                           'eligibility': 'status_code == 0 and finite raw statistic', 'total_eligible': len(pooled)}
+            if stat == 'delta_daf':
+                background['eligibility'] += ' and pair_polymorphic == 1'
+                background['ancestral_orientation_sha256'] = ancestry_by_chrom
             for shard in shards:
                 context.update(input_shard=str(shard.path), chromosome=_single_chrom(shard.grids))
                 with ExitStack() as stack:
