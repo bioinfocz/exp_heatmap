@@ -1,6 +1,7 @@
 """Marker selection and unstandardized pairwise statistics on one biallelic contig."""
 
 from dataclasses import dataclass
+from fractions import Fraction
 import logging
 from typing import Mapping
 
@@ -99,15 +100,26 @@ def _frequencies(count, number):
     return np.divide(count, number, out=np.full(number.shape, np.nan), where=number > 0)
 
 
+def minimum_maf(mac, an, numerator, denominator):
+    """Exact inclusive MAF for a rational threshold, with called copies only."""
+    _positive_integer(denominator, 'denominator')
+    if not isinstance(numerator, int) or not 0 <= 2 * numerator <= denominator:
+        raise InputError('Expected a rational threshold in [0, 1/2]')
+    if denominator > np.iinfo(np.int64).max // max(1, int(an.max(initial=0))):
+        raise InputError('MAF threshold has excessive precision for the allele counts')
+    return (an > 0) & (mac.astype(np.int64) * denominator >= an.astype(np.int64) * numerator)
+
+
 def select_grid(
     counts_by_pop: Mapping[str, PopulationCounts], rule, *,
-    threshold=0.05, mac=2, min_haplotypes=2, info_af=None,
+    threshold=0.05, mac=2, min_haplotypes=2, info_af=None, maf_operator='>',
 ):
     """Select the *input* grid and count fixed differences on the same manifest.
 
     Pooled counts include all called alleles in the selected samples. Local
     comparisons require at least min_haplotypes usable copies in a population.
-    Uniform and union MAF use a strict > threshold. Union MAC uses >= mac.
+    Uniform and union MAF default to strict > for Step 2. Step 3 specifies >=.
+    Union MAC always uses >= mac.
     The hybrid candidate uses the fixed 5%, two-copy thresholds in the plan.
     """
     if not counts_by_pop or rule not in GRID_RULES:
@@ -118,6 +130,14 @@ def select_grid(
         raise InputError("frequency threshold is outside the range for this rule")
     if rule == "hybrid" and (threshold != 0.05 or mac != 2):
         raise InputError("the hybrid diagnostic uses a local MAF of 0.05 and MAC of 2")
+    if maf_operator not in ('>', '>=') or (maf_operator == '>=' and rule not in ('uniform_maf', 'union_maf')):
+        raise InputError('Only MAF rules accept an explicit inclusive MAF operator')
+
+    def maf_passes(minor, called):
+        if maf_operator == '>':
+            return _frequencies(minor, called) > threshold
+        ratio = Fraction(str(threshold))
+        return minimum_maf(minor, called, ratio.numerator, ratio.denominator)
 
     n = len(next(iter(counts_by_pop.values())).ac)
     pooled_ac = np.zeros(n, dtype=np.int64)
@@ -145,7 +165,7 @@ def select_grid(
         if rule in ("union_maf", "union_mac", "hybrid"):
             local_mac = np.minimum(counts.ac, counts.an - counts.ac)
             if rule == "union_maf":
-                keep |= eligible & (_frequencies(local_mac, counts.an) > threshold)
+                keep |= eligible & maf_passes(local_mac, counts.an)
             elif rule == "union_mac":
                 keep |= eligible & (local_mac >= mac)
             else:
@@ -173,7 +193,7 @@ def select_grid(
                 raise InputError("INFO/AF must align with the unfiltered site grid")
         keep = af > threshold
     elif rule == "uniform_maf":
-        keep = _frequencies(pooled_mac, pooled_an) > threshold
+        keep = maf_passes(pooled_mac, pooled_an)
     elif rule == "hybrid":
         # Cross multiplication includes 0.15 - 0.10 = 0.05 exactly.
         # A positive spread requires two different eligible populations.

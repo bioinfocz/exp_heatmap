@@ -271,15 +271,25 @@ class _FrequencyView:
                                min_haplotypes, negative_fst, mask)
 
 
-def freeze_count_grid(counts_path, assembly, rule, destination, *, threshold=0.05, mac=2, min_haplotypes=2):
+def _select_and_freeze(data, assembly, rule, destination, *, threshold, mac, min_haplotypes,
+                       maf_operator, info_af=None):
+    opts = dict(threshold=threshold, mac=mac, min_haplotypes=min_haplotypes)
+    # Keep existing strict selection records compatible across chromosomes.
+    if maf_operator != '>':
+        opts['maf_operator'] = maf_operator
+    keep = select_grid(data.counts, rule, **opts, info_af=info_af).keep
+    return freeze_grid(data, assembly, keep, destination, selection=dict(rule=rule, **opts))
+
+
+def freeze_count_grid(counts_path, assembly, rule, destination, *, threshold=0.05, mac=2,
+                      min_haplotypes=2, maf_operator='>'):
     store = CountStore(counts_path)
     if assembly != store.meta['assembly']:
         raise InputError('Frozen grid assembly differs from the count catalog')
     if rule == 'legacy_alt_af':
         raise InputError('The legacy INFO/AF rule requires the original genotype input')
-    opts = dict(threshold=threshold, mac=mac, min_haplotypes=min_haplotypes)
-    keep = select_grid(store.counts, rule, **opts).keep
-    return freeze_grid(store, assembly, keep, destination, selection=dict(rule=rule, **opts))
+    return _select_and_freeze(store, assembly, rule, destination, threshold=threshold, mac=mac,
+                              min_haplotypes=min_haplotypes, maf_operator=maf_operator)
 
 
 def _population_components(h, gaps, min_ehh, include_edges, executor=None):
@@ -596,6 +606,8 @@ def main(argv=None):
     for sub in (freeze, count_grid):
         sub.add_argument('--rule', choices=GRID_RULES, default='uniform_maf')
         sub.add_argument('--threshold', type=float, default=0.05)
+        sub.add_argument('--inclusive-maf', dest='maf_operator', action='store_const', const='>=', default='>',
+                         help='Include equality for uniform_maf and union_maf. The default is strictly greater.')
         sub.add_argument('--mac', type=int, default=2)
         sub.add_argument('--min-haplotypes', type=int, default=2)
     counts = commands.add_parser('build-counts', help='write the chromosome catalog and counts once')
@@ -626,7 +638,7 @@ def main(argv=None):
             if args.command == 'freeze-count-grid':
                 context['input_shard'] = str(args.counts)
                 print(freeze_count_grid(args.counts, args.assembly, args.rule, args.output, threshold=args.threshold,
-                                        mac=args.mac, min_haplotypes=args.min_haplotypes))
+                                        mac=args.mac, min_haplotypes=args.min_haplotypes, maf_operator=args.maf_operator))
                 return
             context['input_shard'] = str(args.zarr)
             data = read_chromosome(args.zarr, args.panel, count_alleles=args.command != 'build-arm',
@@ -634,9 +646,9 @@ def main(argv=None):
             _match_assembly(data, args.assembly)
             if args.command == 'freeze-grid':
                 info = data.legacy_af() if args.rule == 'legacy_alt_af' else None
-                opts = dict(threshold=args.threshold, mac=args.mac, min_haplotypes=args.min_haplotypes)
-                keep = select_grid(data.counts, args.rule, **opts, info_af=info).keep
-                print(freeze_grid(data, args.assembly, keep, args.output, selection=dict(rule=args.rule, **opts)))
+                print(_select_and_freeze(data, args.assembly, args.rule, args.output, threshold=args.threshold,
+                                         mac=args.mac, min_haplotypes=args.min_haplotypes,
+                                         maf_operator=args.maf_operator, info_af=info))
             elif args.command == 'build-counts':
                 build_counts(data, args.assembly, args.output, dataset=args.dataset, dataset_release=args.dataset_release)
             else:

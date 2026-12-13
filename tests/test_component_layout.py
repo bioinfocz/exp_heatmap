@@ -33,6 +33,40 @@ def _build(layout, dest, **kwargs):
     return cs.ComponentStore(dest, pin, counts_path=counts)
 
 
+@pytest.mark.parametrize('rule', ['uniform_maf', 'union_maf'])
+def test_grid_commands_agree_on_exact_five_percent(tmp_path, capsys, rule):
+    zpath, panel = tmp_path / 'input.zarr', tmp_path / 'panel.tsv'
+    group = zarr.open_group(str(zpath), mode='w')
+    names = [f'{pop}{i}' for pop in 'AB' for i in range(10)]
+    panel.write_text('sample\tpop\n' + ''.join(f'{name}\t{name[0]}\n' for name in names))
+    # The last site is exactly 5% in A and only 2.5% in the pooled sample.
+    ac = np.array([[1, 1], [2, 2], [19, 19], [1, 0]])
+    gt = (np.arange(20) < ac[:, :, None]).astype('i1').reshape(4, 20, 2)
+    for k, v in [('variants/POS', np.array([10, 20, 30, 40])), ('variants/CHROM', np.array([b'2'] * 4)),
+                 ('variants/REF', np.array([b'A'] * 4)), ('variants/ALT', np.array([b'G'] * 4)),
+                 ('calldata/GT', gt), ('samples', np.array(names, dtype='S2'))]:
+        group.create_dataset(k, data=v)
+    counts = tmp_path / 'counts'
+    cs.build_counts(read_chromosome(zpath, panel), 'test', counts)
+    inclusive = [10, 20, 30, 40] if rule == 'union_maf' else [10, 20, 30]
+    for flags, expected in [([], [20]), (['--inclusive-maf'], inclusive)]:
+        pins = []
+        for cmd, inputs in [('freeze-grid', [zpath, panel]), ('freeze-count-grid', [counts])]:
+            path = tmp_path / f'{cmd}-{len(expected)}'
+            cs.main(list(map(str, [cmd, *inputs, path, '--assembly', 'test', '--rule', rule, *flags])))
+            descriptor = json.loads((path / 'grid.json').read_text())
+            assert descriptor['selection'].get('maf_operator', '>') == ('>=' if flags else '>')
+            assert capsys.readouterr().out.strip() == descriptor['grid_checksum']
+            pins.append(descriptor['grid_checksum'])
+            with np.load(path / 'markers.npz') as data:
+                assert data['pos'].tolist() == expected
+        assert pins[0] == pins[1]
+    with pytest.raises(SystemExit) as exc:
+        cs.main(['freeze-count-grid', str(counts), str(tmp_path / 'invalid'), '--assembly', 'test',
+                 '--rule', 'union_mac', '--inclusive-maf'])
+    assert exc.value.code == 2 and 'Only MAF' in capsys.readouterr().err
+
+
 def test_two_arm_files_and_fst_with_count_only_population(layout, tmp_path):
     data, counts, grid, pin = layout
     digests = {f.name: sha256_file(f) for f in counts.iterdir() if f.is_file()}
