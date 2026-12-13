@@ -28,6 +28,8 @@ ExP Heatmap is designed for visualizing cross-population selection signals, diff
 
 ## vNext development workflow
 
+For a signed comparison of derived allele frequencies, see [ΔDAF inputs, examples and ranking rules](docs/delta-daf.md). Use `-t delta_daf` with the VCF's ancestral allele field or a versioned external annotation.
+
 Install the development version (`1.4.0.dev0`) with `python -m pip install 'git+https://github.com/bioinfocz/exp_heatmap.git@vNext'`, or run `python -m pip install -e .` inside a `vNext` checkout. For the published software, use the [v1.3.2 installation instructions](#installation).
 
 Run `compute` once per chromosome, then pass the raw directories to one `normalize` call. The plot uses scores from the combined background. This XP-EHH example takes one phased biallelic SNP VCF per chromosome and a tab-separated panel with `sample`, `pop` and optionally `super_pop`. XP-nSL also requires phased input.
@@ -55,9 +57,10 @@ Find the population pair and statistic in `inventory.tsv`. Each row links to a p
 | Written by | Columns | Meaning |
 | --- | --- | --- |
 | `compute` | `CHROM`, `variant_pos`, `REF`, `ALT` | Chromosome, 1-based position and alleles. Keep the alleles in the site key because a position can occur more than once. |
-| `compute` | `population_a`, `population_b`, the statistic column, `status_code` | Ordered populations, raw value (e.g. `xpehh`) and numeric status. Code 0 identifies eligible rows. The sidecar defines all eight codes. |
+| `compute` | `population_a`, `population_b`, the statistic column, `status_code` | Ordered populations, raw value (e.g. `xpehh`) and numeric status. Code 0 means the computation succeeded. The sidecar defines all eight codes. |
+| `compute` for ΔDAF | `pair_polymorphic` | Both alleles occur across the pair (1) or only one is observed (0). Only finite, status-zero rows with flag 1 enter the ranks and z-scores. |
 | `compute` for ΔTajima’s D | `window_start`, `window_end` | First and last SNP positions in the window, inclusive. The site columns identify the first SNP. |
-| `normalize` | `-log10_rank_score_ascending`, `-log10_rank_score_descending` | Full-precision lower- and upper-tail scores. Each is `−log10(rank/n)` within the finite, status-OK background for that pair and statistic. Ties share the smaller rank. |
+| `normalize` | `-log10_rank_score_ascending`, `-log10_rank_score_descending` | Full-precision lower- and upper-tail scores. Each is `−log10(rank/n)` within the eligible background for that pair and statistic. Ties share the smaller rank. |
 | `normalize` | `genome_wide_zscore` | Standardized raw value over the same supplied chromosomes (`ddof=0`). A constant background gives an undefined z-score. |
 
 `normalize` retains the raw columns and adds both transforms by default. Use `--method` to select a transform. The normalized sidecar records the chromosomes and denominator. Heatmaps use rank scores. For symmetric Hudson FST, the default view shows the upper tail in both directions. The explicit `ascending` and `descending` views select the corresponding tail. Historical `-log10_p_value_*` tables can be plotted directly. To reproduce the tagged filter, ranks, rounding and missing-value behavior in the new schema, use `compute --legacy` with the original sample-ordered panel and its `super_pop` column. [Numerical validation](docs/validation/step2-gates.md)
