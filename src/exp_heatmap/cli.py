@@ -38,6 +38,39 @@ def cli():
 cli.add_command(normalize_cmd)
 
 
+@cli.command(name='compare-hits', short_help='Compare pooled site and window hits across two raw runs',
+             context_settings=CONTEXT_SETTINGS)
+@click.argument('primary', type=click.Path(exists=True))
+@click.argument('sensitivity', type=click.Path(exists=True))
+@click.option('-t', '--statistic', type=click.Choice(['xpehh', 'xpnsl', 'hudson_fst']), required=True)
+@click.option('--population-a', required=True, help='First population in the stored order.')
+@click.option('--population-b', required=True, help='Second population in the stored order.')
+@click.option('--chromosome', 'chromosomes', type=click.IntRange(1, 22), multiple=True,
+              help='Repeat for an explicit diagnostic background. Default: autosomes 1-22.')
+@click.option('--allow-panel-change', is_flag=True, help='Allow a deliberate change of sample manifest.')
+@click.option('-o', '--out', required=True, type=click.Path(), help='New or empty report directory.')
+def compare_hits_cmd(primary, sensitivity, statistic, population_a, population_b, chromosomes, allow_panel_change, out):
+    """Compare top 1% and 5% hits for the same ordered pair in two raw compute outputs.
+
+    Supply two directories or raw pair TSVs. Rank each input across the entire
+    background before counting hits by chromosome. Include ties at both cutoffs.
+    """
+    import sys
+    from .hit_report import comparison_report
+
+    try:
+        report = comparison_report(primary, sensitivity, out, statistic=statistic, population_a=population_a,
+                                   population_b=population_b, chromosomes=chromosomes or None,
+                                   allow_panel_change=allow_panel_change, command=list(sys.argv))
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    for arm in ('primary', 'sensitivity'):
+        for tail, split in report[arm]['preview_splits_tie'].items():
+            if split:
+                click.echo(f'{arm} {tail} preview ends inside a tie. Counts include the entire tie.', err=True)
+    click.echo(f'Comparison written to {out}')
+
+
 @cli.command(name='filter-vcf', short_help='Keep only biallelic SNP records', context_settings=CONTEXT_SETTINGS)
 @click.argument('input_vcf', type=click.Path(exists=True, readable=True, dir_okay=False), required=True, metavar='<input_vcf>')
 @click.option('-o', '--out', 'output', type=click.Path(), required=True, help='Output VCF path (.vcf or .vcf.gz)')

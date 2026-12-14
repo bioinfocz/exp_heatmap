@@ -85,6 +85,10 @@ hits = scores.loc[scores["status_code"].eq(0)].nlargest(10, tail, keep="all")
 print(hits[["CHROM", "variant_pos", "REF", "ALT", "xpehh", tail, "genome_wide_zscore"]])
 ```
 
+### Compare hits across two marker grids
+
+Run `exp_heatmap compare-hits` on two raw outputs for the same ordered pair. The [worked example](docs/compare-hits.md) shows how a top SNP can change while its 100 kb window stays selected. The report includes full tie counts, recovery and Jaccard for the top 1% and 5% of XP-EHH, XP-nSL and Hudson FST.
+
 ## Published v1.3.2 guide
 
 The sections below document the published software at `v1.3.2` (`433c3c7`), its examples and manuscript benchmarks. For the development branch, see the [vNext workflow](#vnext-development-workflow) and [Step 2 benchmark](docs/validation/step2-benchmark.md). The original guide is preserved in the [tagged README](https://github.com/bioinfocz/exp_heatmap/blob/v1.3.2/README.md).
