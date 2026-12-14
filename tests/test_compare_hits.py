@@ -67,6 +67,7 @@ def test_compute_to_compare_hits(tmp_path, monkeypatch):
     assert report['chromosomes'] == [2]
     assert report['primary']['preview_splits_tie'] == {'upper': True}
     assert report['primary']['inputs']['2']['raw_sha256'] == sha256_file(raw / 'pair-0001.tsv')
+    assert report['primary']['inputs']['2']['counts_sha256'] == sha256_file(raw / 'population-counts.npz')
     assert report['primary']['eligible_sites'] == 100
     assert report['sensitivity']['eligible_sites'] == 60
     assert len(report['files']) == 3
@@ -105,8 +106,12 @@ def test_incompatible_inputs_and_corruption(tmp_path):
         ({'output_stage': 'normalized'}, 'raw statistic'),
         ({'assembly': 'GRCh37'}, 'assembly'),
         ({'manifest_checksum': 'a' * 64}, 'sample manifests'),
+        ({'population_sizes': {'North_A': 2, 'West': 4}}, 'Population sizes disagree'),
         ({'row_count': 99}, 'Marker count'),
         ({'status_counts': {'ok': 0}}, 'status_counts'),
+        ({'settings': dict(meta['settings'], negative_fst='clip')}, 'configuration checksum'),
+        ({'population_counts': dict(meta['population_counts'], grid_checksum='wrong')}, 'grid checksums'),
+        ({'status_codes': {'ok': 7}}, 'status code definitions'),
     ]:
         sidecar.write_text(json.dumps(dict(meta, **change)))
         _run(raw, alt, out, *opts, fail=error)
@@ -120,6 +125,8 @@ def test_incompatible_inputs_and_corruption(tmp_path):
     (alt / 'other.tsv').unlink()
     table = alt / 'pair-0001.tsv'
     original = table.read_text()
+    table.write_text(original.replace('status_code', 'status_code\thudson_fst', 1))
+    _run(raw, alt, out, *opts, fail='Duplicate column')
     for before, after, error in [('\tNorth_A\t', '\tSouth\t', 'population_a'), ('\tA\tG\t', '\tA\tGT\t', 'ALT')]:
         table.write_text(original.replace(before, after, 1))
         _run(raw, alt, out, *opts, fail=error)
@@ -127,6 +134,26 @@ def test_incompatible_inputs_and_corruption(tmp_path):
     (alt / 'population-counts.npz').write_bytes(b'changed')
     _run(raw, alt, out, *opts, fail='checksum')
     assert not out.exists()
+
+
+def test_consistent_background_across_chromosomes(tmp_path):
+    root = tmp_path / 'inputs'
+    root.mkdir()
+    for chrom in ('1', '2'):
+        work = tmp_path / chrom
+        work.mkdir()
+        _raw(work, chrom).rename(root / chrom)
+    options = ('--chromosome', 1, '--chromosome', 2)
+    _run(root, root, tmp_path / 'out', *options)
+    rows = _rows(tmp_path / 'out/comparison.tsv')
+    assert [(r['chromosome'], r['primary_selected']) for r in rows[:3]] == [('all', '120'), ('1', '60'), ('2', '60')]
+    sidecar = root / '2/pair-0001.json'
+    meta = json.loads(sidecar.read_text())
+    for field, value in [('software_versions', dict(meta['software_versions'], exp_heatmap='incompatible')),
+                         ('population_sizes', {'North_A': 2, 'West': 3}), ('scientific_config_hash', '0' * 64)]:
+        sidecar.write_text(json.dumps({**meta, field: value}))
+        _run(root, root, tmp_path / 'bad', *options, fail='Inconsistent')
+        assert not (tmp_path / 'bad').exists()
 
 
 def test_explicit_panel_change(tmp_path):

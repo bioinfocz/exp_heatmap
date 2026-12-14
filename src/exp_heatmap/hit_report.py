@@ -1,14 +1,13 @@
 """Read vNext raw pair outputs and publish a single matched comparison."""
 
 import csv
-from pathlib import Path
 
 import numpy as np
 
 from .hits import LEADER_LIMIT, MIN_WINDOW_SITES, PERCENTS, WINDOW_SIZE_BP, compare, summarize
 from .normalize import _chunks, _expected_markers, _paths, _read_shard
 from .run_failure import report_failures
-from .vnext_io import InputError, input_data, output_directory, run_provenance, sha256_file, write_json
+from .vnext_io import InputError, input_data, output_directory, run_provenance, scientific_hash, sha256_file, write_json
 from .vnext_stats import STATUS_CODES
 
 
@@ -36,16 +35,16 @@ def _inputs(root, expected, statistic, a, b, context):
         chrom = _chromosome(m['chromosome'])
         if chrom in shards:
             raise InputError(f'Duplicate chromosome {chrom} for {a} / {b} in {root}')
-        if len(set(shard.columns)) != len(shard.columns) or not {
-            'population_a', 'population_b', 'REF', 'ALT'
-        }.issubset(shard.columns):
+        if not {'population_a', 'population_b', 'REF', 'ALT'}.issubset(shard.columns):
             raise InputError(f'Missing allele or population columns in {path}')
         if config is None:
             config = m
-        for key in ('assembly', 'dataset', 'dataset_release', 'manifest_checksum', 'grid_rule',
+        for key in ('assembly', 'dataset', 'dataset_release', 'manifest_checksum', 'population_sizes', 'grid_rule',
                     'scientific_config_hash', 'settings'):
             if config.get(key) != m.get(key):
                 raise InputError(f'Inconsistent {key} across input chromosomes in {root}')
+        if config.get('software_versions', {}).get('exp_heatmap') != m.get('software_versions', {}).get('exp_heatmap'):
+            raise InputError(f'Inconsistent exp_heatmap versions across input chromosomes in {root}')
         shards[chrom] = shard
     if not shards:
         raise InputError(f'No raw {statistic} results for ordered pair {a} / {b} in {root}')
@@ -55,10 +54,40 @@ def _inputs(root, expected, statistic, a, b, context):
     return config, shards
 
 
+def _validate_source(shard):
+    """Reconcile the raw TSV header, settings and grid declarations before reading data."""
+    path, m = shard.path, shard.meta
+    # pandas silently renames duplicate columns, potentially hiding a second score.
+    with path.open(encoding='utf-8', newline='') as stream:
+        header = next(csv.reader(stream, delimiter='\t'), [])
+    if len(set(header)) != len(header):
+        raise InputError(f'Duplicate column in {path}')
+    grid = shard.grids[m['chromosome']]
+    if grid != m.get('grid_checksum') or grid != m['population_counts'].get('grid_checksum'):
+        raise InputError(f'Conflicting grid checksums for {path}')
+    settings = m.get('settings', {})
+    if settings.get('statistic') != m['statistic'] or settings.get('grid_rule') != m.get('grid_rule'):
+        raise InputError(f'Inconsistent statistic or grid rule in {path}')
+    # Reconstruct the vNext compute identity, independent of paths and timestamps.
+    identity = {k: m.get(k) for k in ('dataset', 'dataset_release', 'individual_manifest_version',
+                'manifest_checksum', 'qc_policy', 'relatedness_policy', 'population_label_source')}
+    backend = m.get('software_versions', {}).get('scikit_allel')
+    expected = scientific_hash(dict(identity, assembly=m['assembly'], backend=backend, settings=settings))
+    if not backend or expected != m['scientific_config_hash']:
+        raise InputError(f'Scientific configuration checksum mismatch in {path}')
+    if m.get('status_codes') != STATUS_CODES:
+        raise InputError(f'Unknown status code definitions in {path}')
+    sizes = m.get('population_sizes')
+    if not isinstance(sizes, dict) or any(type(sizes.get(p)) is not int or sizes[p] < 1
+                                          for p in (m['population_a'], m['population_b'])):
+        raise InputError(f'Missing or invalid pair population sizes in {path}')
+
+
 def _read_block(shard):
     """Check each row against the counts archive before using its raw score."""
     path, meta = shard.path, shard.meta
     stat = meta['statistic']
+    _validate_source(shard)
     markers = _expected_markers(shard, {}, {})
     pos, ref, alt = (markers[k] for k in ('variant_pos', 'REF', 'ALT'))
     n = len(pos)
@@ -98,6 +127,8 @@ def _arm(config, shards, context):
         with input_data(shard.path):
             blocks[chrom] = _read_block(shard)
         evidence[str(chrom)] = dict(grid_checksum=shard.meta['grid_checksum'],
+                                    counts_sha256=shard.meta['population_counts']['sha256'],
+                                    software_versions=shard.meta['software_versions'],
                                     raw_sha256=sha256_file(shard.path),
                                     sidecar_sha256=sha256_file(shard.path.with_suffix('.json')),
                                     status_counts=shard.meta['status_counts'])
@@ -123,9 +154,9 @@ def comparison_report(primary, sensitivity, output, *, statistic, population_a, 
                       chromosomes=None, allow_panel_change=False, command=None):
     """Compare one ordered pair in two vNext raw outputs and atomically publish the results."""
     with report_failures(output, 'compare-hits', command, statistic=statistic) as context, output_directory(output) as stage:
-        labels = list(range(1, 23)) if chromosomes is None else list(chromosomes)
-        expected = {_chromosome(str(label)) for label in labels}
-        if not expected or len(expected) != len(labels):
+        requested = list(range(1, 23)) if chromosomes is None else list(chromosomes)
+        expected = {_chromosome(str(label)) for label in requested}
+        if not expected or len(expected) != len(requested):
             raise InputError('Supply distinct background chromosomes')
         pair = population_a, population_b
         left, right = [_inputs(path, expected, statistic, *pair, context) for path in (primary, sensitivity)]
@@ -136,6 +167,8 @@ def comparison_report(primary, sensitivity, output, *, statistic, population_a, 
         changed = left[0]['manifest_checksum'] != right[0]['manifest_checksum']
         if changed and not allow_panel_change:
             raise InputError('Different sample manifests. Confirm an intentional change with --allow-panel-change.')
+        if not changed and left[0].get('population_sizes') != right[0].get('population_sizes'):
+            raise InputError('Population sizes disagree for the same sample manifest')
 
         ref, ref_meta = _arm(*left, context)
         alt, alt_meta = _arm(*right, context)
