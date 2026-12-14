@@ -64,6 +64,11 @@ def compare_hits_cmd(primary, sensitivity, statistic, population_a, population_b
                                    allow_panel_change=allow_panel_change, command=list(sys.argv))
     except (ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
+    if report['panel_changed']:
+        click.echo('Sample manifests differ. Check the focal samples before interpreting recovery.', err=True)
+    if report['non_grid_differences']:
+        fields = ', '.join(report['non_grid_differences'])
+        click.echo(f'Warning about differences beyond the grid ({fields}). See report.json for both runs.', err=True)
     for arm in ('primary', 'sensitivity'):
         for tail, split in report[arm]['preview_splits_tie'].items():
             if split:

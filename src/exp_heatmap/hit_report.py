@@ -1,6 +1,7 @@
 """Read vNext raw pair outputs and publish a single matched comparison."""
 
 import csv
+import re
 
 import numpy as np
 
@@ -9,6 +10,9 @@ from .normalize import _chunks, _expected_markers, _paths, _read_shard
 from .run_failure import report_failures
 from .vnext_io import InputError, input_data, output_directory, run_provenance, scientific_hash, sha256_file, write_json
 from .vnext_stats import STATUS_CODES
+
+_COMMON_FIELDS = ('assembly', 'dataset', 'dataset_release', 'qc_policy', 'relatedness_policy', 'population_label_source')
+_GRID_SETTINGS = {'grid_rule', 'threshold', 'mac', 'operator', 'frequency_source'}
 
 
 def _chromosome(label):
@@ -81,13 +85,52 @@ def _validate_source(shard):
     if not isinstance(sizes, dict) or any(type(sizes.get(p)) is not int or sizes[p] < 1
                                           for p in (m['population_a'], m['population_b'])):
         raise InputError(f'Missing or invalid pair population sizes in {path}')
+    checksums = m.get('input_checksums')
+    digest = checksums.get('selected_genotypes') if isinstance(checksums, dict) else None
+    if not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest):
+        raise InputError(f'Missing or invalid selected_genotypes checksum in {path}')
+
+
+def _check_arms(left, right, allow_panel_change, context):
+    """Distinguish marker selection from a change of samples, source calls or methods."""
+    a, b = left[0], right[0]
+    for key in _COMMON_FIELDS:
+        if a.get(key) != b.get(key):
+            raise InputError(f'Incompatible {key} across comparison inputs')
+    changed = a['manifest_checksum'] != b['manifest_checksum']
+    if changed and not allow_panel_change:
+        raise InputError('Different sample manifests. Confirm an intentional change with --allow-panel-change.')
+    if not changed and a.get('population_sizes') != b.get('population_sizes'):
+        raise InputError('Population sizes disagree for the same sample manifest')
+
+    differences = set()
+    for chrom, first in left[1].items():
+        second = right[1][chrom]
+        for shard in (first, second):
+            context.update(input_shard=str(shard.path), chromosome=str(chrom))
+            with input_data(shard.path):
+                _validate_source(shard)
+        x, y = first.meta['input_checksums'], second.meta['input_checksums']
+        # compute hashes all selected genotypes before marker filtering.
+        if not changed and x['selected_genotypes'] != y['selected_genotypes']:
+            raise InputError(f'Different genotypes for the same panel on chromosome {chrom}. '
+                             'Check the prepared input and sample order.')
+        if x.get('prepared_vcf') != y.get('prepared_vcf'):
+            differences.add('prepared_vcf')
+        for name in ('exp_heatmap', 'scikit_allel'):
+            if first.meta['software_versions'].get(name) != second.meta['software_versions'].get(name):
+                differences.add(name)
+    context.update(input_shard=None, chromosome=None)
+    for name in (a['settings'].keys() | b['settings'].keys()) - _GRID_SETTINGS:
+        if a['settings'].get(name) != b['settings'].get(name):
+            differences.add(name)
+    return changed, sorted(differences)
 
 
 def _read_block(shard):
     """Check each row against the counts archive before using its raw score."""
     path, meta = shard.path, shard.meta
     stat = meta['statistic']
-    _validate_source(shard)
     markers = _expected_markers(shard, {}, {})
     pos, ref, alt = (markers[k] for k in ('variant_pos', 'REF', 'ALT'))
     n = len(pos)
@@ -109,7 +152,11 @@ def _read_block(shard):
             codes = frame['status_code'].to_numpy()
             if len(codes) and (codes.min() < 0 or codes.max() >= len(STATUS_CODES)):
                 raise InputError(f'Unknown status_code in {path}')
-            scores[start:stop] = frame[stat].to_numpy()
+            values = frame[stat].to_numpy()
+            if not np.where(codes == STATUS_CODES['ok'], np.isfinite(values), np.isnan(values)).all():
+                raise InputError(f'Score disagrees with status_code in {path}. '
+                                 'Expected finite scores for ok rows and NaN otherwise.')
+            scores[start:stop] = values
             status[start:stop] = codes
             start = stop
     if start != n:
@@ -126,7 +173,10 @@ def _arm(config, shards, context):
         context.update(input_shard=str(shard.path), chromosome=str(chrom))
         with input_data(shard.path):
             blocks[chrom] = _read_block(shard)
+        checksums = shard.meta['input_checksums']
         evidence[str(chrom)] = dict(grid_checksum=shard.meta['grid_checksum'],
+                                    input_checksums={k: checksums[k] for k in ('selected_genotypes', 'prepared_vcf')
+                                                     if k in checksums},
                                     counts_sha256=shard.meta['population_counts']['sha256'],
                                     software_versions=shard.meta['software_versions'],
                                     raw_sha256=sha256_file(shard.path),
@@ -135,8 +185,8 @@ def _arm(config, shards, context):
     context.update(input_shard=None, chromosome=None)
     summary = summarize(blocks, config['statistic'], assembly=config['assembly'],
                         population_a=config['population_a'], population_b=config['population_b'])
-    record = {k: config.get(k) for k in ('scientific_config_hash', 'manifest_checksum', 'settings',
-                                         'dataset', 'dataset_release', 'population_sizes')}
+    record = {k: config.get(k) for k in (*_COMMON_FIELDS, 'individual_manifest_version', 'manifest_checksum',
+                                        'scientific_config_hash', 'settings', 'population_sizes')}
     record.update(inputs=evidence, eligible_sites=summary.eligible_sites, eligible_windows=summary.eligible_windows,
                   preview_splits_tie={t: any(row['tie_truncated'] for row in summary.leaders if row['tail'] == t)
                                       for t in summary.tails})
@@ -161,14 +211,7 @@ def comparison_report(primary, sensitivity, output, *, statistic, population_a, 
         pair = population_a, population_b
         left, right = [_inputs(path, expected, statistic, *pair, context) for path in (primary, sensitivity)]
         context.update(input_shard=None, chromosome=None, pair=pair, statistic=statistic)
-        for key in ('assembly', 'dataset', 'dataset_release'):
-            if left[0].get(key) != right[0].get(key):
-                raise InputError(f'Incompatible {key} across comparison inputs')
-        changed = left[0]['manifest_checksum'] != right[0]['manifest_checksum']
-        if changed and not allow_panel_change:
-            raise InputError('Different sample manifests. Confirm an intentional change with --allow-panel-change.')
-        if not changed and left[0].get('population_sizes') != right[0].get('population_sizes'):
-            raise InputError('Population sizes disagree for the same sample manifest')
+        changed, differences = _check_arms(left, right, allow_panel_change, context)
 
         ref, ref_meta = _arm(*left, context)
         alt, alt_meta = _arm(*right, context)
@@ -185,6 +228,7 @@ def comparison_report(primary, sensitivity, output, *, statistic, population_a, 
             _table(stage / f'{table}.tsv', rows, columns)
         report = dict(labels, statistic=statistic, assembly=ref.assembly, chromosomes=ref.chromosomes,
                       primary=ref_meta, sensitivity=alt_meta, panel_changed=changed, percents=PERCENTS,
+                      non_grid_differences=differences,
                       window_size_bp=WINDOW_SIZE_BP, min_window_sites=MIN_WINDOW_SITES,
                       leader_limit_per_tail=LEADER_LIMIT, files={f.name: sha256_file(f) for f in stage.glob('*.tsv')},
                       software_versions=run_provenance(command)['software_versions'])

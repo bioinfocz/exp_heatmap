@@ -66,6 +66,8 @@ def test_compute_to_compare_hits(tmp_path, monkeypatch):
     report = json.loads((out / 'report.json').read_text())
     assert report['chromosomes'] == [2]
     assert report['primary']['preview_splits_tie'] == {'upper': True}
+    assert report['non_grid_differences'] == []
+    assert 'differences beyond the grid' not in msg
     assert report['primary']['inputs']['2']['raw_sha256'] == sha256_file(raw / 'pair-0001.tsv')
     assert report['primary']['inputs']['2']['counts_sha256'] == sha256_file(raw / 'population-counts.npz')
     assert report['primary']['eligible_sites'] == 100
@@ -112,6 +114,7 @@ def test_incompatible_inputs_and_corruption(tmp_path):
         ({'settings': dict(meta['settings'], negative_fst='clip')}, 'configuration checksum'),
         ({'population_counts': dict(meta['population_counts'], grid_checksum='wrong')}, 'grid checksums'),
         ({'status_codes': {'ok': 7}}, 'status code definitions'),
+        ({'input_checksums': {}}, 'selected_genotypes'),
     ]:
         sidecar.write_text(json.dumps(dict(meta, **change)))
         _run(raw, alt, out, *opts, fail=error)
@@ -130,6 +133,15 @@ def test_incompatible_inputs_and_corruption(tmp_path):
     for before, after, error in [('\tNorth_A\t', '\tSouth\t', 'population_a'), ('\tA\tG\t', '\tA\tGT\t', 'ALT')]:
         table.write_text(original.replace(before, after, 1))
         _run(raw, alt, out, *opts, fail=error)
+    table.write_text(original)
+    for value, code in [('NaN', '0'), ('inf', '0'), ('-inf', '0'), ('', '0'), ('1.0', '5'), ('inf', '5')]:
+        lines = original.splitlines()
+        fields = lines[1].split('\t')
+        fields[-2:] = [value, code]
+        lines[1] = '\t'.join(fields)
+        table.write_text('\n'.join(lines) + '\n')
+        _run(raw, alt, out, *opts, fail='Score disagrees with status_code')
+        assert not out.exists()
     table.write_text(original)
     (alt / 'population-counts.npz').write_bytes(b'changed')
     _run(raw, alt, out, *opts, fail='checksum')
@@ -156,6 +168,46 @@ def test_consistent_background_across_chromosomes(tmp_path):
         assert not (tmp_path / 'bad').exists()
 
 
+def test_same_panel_different_calls_or_policies(tmp_path):
+    raw = _raw(tmp_path, 'chr02')
+    opts = ('--chromosome', 2)
+    panel = tmp_path / 'panel.tsv'
+
+    def compute(label, prepared, *extra):
+        alt = tmp_path / label
+        _invoke('compute', prepared, panel, '--assembly', 'GRCh38', '-t', 'hudson_fst',
+                '-o', alt, '--no-log', *extra)
+        return alt
+
+    # Reuse the sample IDs and marker list, changing a single genotype.
+    changed = tmp_path / 'different.vcf'
+    changed.write_text((tmp_path / 'source.vcf').read_text().replace('1|1', '0|1', 1))
+    _invoke('prepare', changed, '-o', tmp_path / 'different', '--no-log')
+    alt = compute('changed', tmp_path / 'different')
+    for flags in (opts, (*opts, '--allow-panel-change')):
+        _run(raw, alt, tmp_path / 'out', *flags, fail='Different genotypes')
+        assert not (tmp_path / 'out').exists()
+
+    for key in ('qc_policy', 'relatedness_policy', 'population_label_source'):
+        prov = tmp_path / 'policy.json'
+        prov.write_text(json.dumps({key: 'another policy'}))
+        alt = compute(key, tmp_path / 'prepared', '--provenance', prov)
+        _run(raw, alt, tmp_path / 'out', *opts, fail=key)
+        assert not (tmp_path / 'out').exists()
+
+    clipped = compute('clipped', tmp_path / 'prepared', '--negative-fst', 'clip')
+    msg = _run(raw, clipped, tmp_path / 'out', *opts)
+    assert 'differences beyond the grid (negative_fst)' in msg
+    report = json.loads((tmp_path / 'out/report.json').read_text())
+    assert report['non_grid_differences'] == ['negative_fst']
+    for arm in ('primary', 'sensitivity'):
+        assert 'qc_policy' in report[arm] and 'relatedness_policy' in report[arm]
+        entry = report[arm]['inputs']['2']
+        assert entry['software_versions']['scikit_allel']
+        assert entry['input_checksums']['prepared_vcf'] == sha256_file(tmp_path / 'source.vcf')
+        assert len(entry['input_checksums']['selected_genotypes']) == 64
+
+
 def test_explicit_panel_change(tmp_path):
     raw = _raw(tmp_path, '2')
     alt = tmp_path / 'alt'
@@ -163,7 +215,8 @@ def test_explicit_panel_change(tmp_path):
     _invoke('compute', tmp_path / 'prepared', tmp_path / 'small.tsv', '--assembly', 'GRCh38',
             '-t', 'hudson_fst', '-o', alt, '--no-log')
     _run(raw, alt, tmp_path / 'out', '--chromosome', 2, fail='--allow-panel-change')
-    _run(raw, alt, tmp_path / 'out', '--chromosome', 2, '--allow-panel-change')
+    msg = _run(raw, alt, tmp_path / 'out', '--chromosome', 2, '--allow-panel-change')
+    assert 'Sample manifests differ' in msg
     assert json.loads((tmp_path / 'out/report.json').read_text())['panel_changed']
 
 

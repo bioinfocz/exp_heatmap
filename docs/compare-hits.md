@@ -19,9 +19,16 @@ exp_heatmap compare-hits raw/primary/chr2 raw/sensitivity/chr2 \
   --chromosome 2 -o hit-report-chr2
 ```
 
-A raw pair TSV can also stand in for its directory. Match the population order in the sidecars. The command checks exact labels, including underscores. It rejects missing or duplicate chromosomes and mixed scientific configurations within a run. Normalized tables, legacy outputs and regional exports are unsuitable because the comparison needs the complete raw ranking backgrounds. The existing `exp_heatmap compare` command still displays two regions.
+A raw pair TSV can also stand in for its directory. Match the population order in the sidecars. The command checks exact population labels, including underscores. Chromosome labels such as `2`, `chr2` and `chr02` identify the same autosome. The command rejects duplicate or missing chromosomes. Normalized tables, legacy outputs and regional exports are unsuitable because the comparison needs the complete raw ranking backgrounds. The existing `exp_heatmap compare` command still displays two regions.
 
-The command stops if the two individual manifests differ. Use `--allow-panel-change` only when you intended to change the panel. If the aim is to isolate how other populations influence marker selection, verify that the people in the focal pair stayed the same. A whole-panel checksum cannot establish that. If the focal samples change too, the comparison includes that effect. Check the two sets of recorded settings before attributing changes to one factor.
+## Check what changed
+
+Each run needs consistent settings across chromosomes. For multi-chromosome XP-EHH, use one combined genetic map or accessibility BED for all chromosomes whenever you supply those files. ExP checks their file hashes. Raw scores must be finite on rows marked `ok` and missing (NaN) on every other row.
+
+- Both runs must agree on the recorded dataset, release, assembly, QC policy, relatedness policy and population label source. If optional metadata is absent on both sides, verify it independently.
+- With the same sample manifest, each chromosome must have matching genotype checksums. ExP hashes the selected samples' genotypes **before** filtering markers. Use the same prepared input and sample order for both grids.
+- Use `--allow-panel-change` only for an intentional change of sample manifest. With different panels the whole-panel genotype checksums cannot establish whether the focal samples stayed the same. Check those samples separately. If they change too, the comparison includes that effect.
+- The command warns about differences beyond the grid, such as a different FST clipping policy, input VCF checksum or backend version. Read `non_grid_differences` in `report.json` before attributing changes to the marker filter.
 
 ## Read the report
 
