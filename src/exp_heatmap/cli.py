@@ -49,7 +49,7 @@ cli.add_command(normalize_cmd)
               help='Repeat for an explicit diagnostic background. Default: autosomes 1-22.')
 @click.option('--allow-panel-change', is_flag=True, help='Allow a deliberate change of sample manifest.')
 @click.option('--decompose', is_flag=True,
-              help='Track hits through rescoring, competition at a fixed site count, and list expansion.')
+              help='Track rescoring, competition at a fixed nominal count and list expansion. Keep full ties.')
 @click.option('-o', '--out', required=True, type=click.Path(), help='New or empty report directory.')
 def compare_hits_cmd(primary, sensitivity, statistic, population_a, population_b, chromosomes,
                      allow_panel_change, decompose, out):
@@ -71,6 +71,10 @@ def compare_hits_cmd(primary, sensitivity, statistic, population_a, population_b
         click.echo('Sample manifests differ. Check the focal samples before interpreting recovery.', err=True)
     if decompose and report['grid_comparison']['focal_samples_changed']:
         click.echo('The focal samples changed. The comparison includes that effect.', err=True)
+    if decompose and report['restricted_primary_support']:
+        units = ', '.join(report['restricted_primary_support'])
+        click.echo(f'The shared background is smaller than the primary background ({units}). '
+                   'Compare primary with A0 in cutoffs.tsv before attributing losses to rescoring.', err=True)
     if report['non_grid_differences']:
         fields = ', '.join(report['non_grid_differences'])
         click.echo(f'Warning about differences beyond the grid ({fields}). See report.json for both runs.', err=True)

@@ -51,6 +51,24 @@ def test_cutoff_uses_nominal_shared_count_and_includes_full_ties():
     assert {r['tail'] for r in result.comparison} == {'upper'}
 
 
+def test_restoring_places_can_look_like_a_return_even_when_scores_never_changed():
+    scores = list(range(10, 0, -1)) + [0] * 990
+    a = {1: block(scores)}
+    c = {1: block(scores, [*range(1, 501), *range(1001, 1501)])}
+    r = row(decompose(a, c, 'xpehh', **PAIR))
+    assert r['primary_selected'] == r['recovered'] == r['sensitivity_selected'] == 10
+    assert r['a_in_a0'] == r['a0_selected'] == r['a0_in_b'] == r['kept_k'] == 5
+    assert r['returned'] == r['regained'] == 5 and not r['unsupported']
+
+
+def test_one_more_nominal_place_can_recover_an_entire_tie():
+    scores = [.8] * 60 + [.1] * 940
+    r = row(decompose({1: block(scores)}, {1: block(scores + [1.] * 10)}, 'hudson_fst', **PAIR))
+    assert r['kept_k'] == 0 and r['k_selected'] == 10
+    assert r['sensitivity_selected'] == 70
+    assert r['kept_b'] == r['continuous'] == r['regained'] == 60
+
+
 def test_too_few_shared_sites_can_still_recover_a_window():
     a = {1: block(range(10))}
     c = {1: block(range(10), range(2, 12))}

@@ -232,8 +232,9 @@ def summarize(blocks, statistic, *, assembly, population_a, population_b, export
     Pass a mapping from positive integer chromosome to (pos, ref, alt, raw, status)
     arrays. Supply one-based, sorted SNP positions and byte alleles of dtype S1.
     The keys explicitly declare the ranking background. Include empty blocks for
-    analysed chromosomes with zero markers. Only finite, status-zero scores qualify.
+    analysed chromosomes with zero markers. Scores must be finite with status zero.
     For delta_daf append a sixth array, the binary pair_polymorphic mask.
+    Only scores with pair_polymorphic equal to one qualify for delta_daf.
 
     The default leaders list contains at most 50 sites per tail. Set export_all
     to include all top 5% sites with ties. Neither choice limits compare().

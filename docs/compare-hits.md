@@ -74,16 +74,23 @@ Look at the `chromosome=all` rows in `comparison.tsv`. Follow the same original 
 Final recovery is 100%. X kept a place throughout. Y dropped out at B and returned only when the list grew to four. Z was already eligible in the original run. The new SNP entered on the wider grid.
 
 - Check `shared_eligible`, `a0_selected` and `a_in_a0` first. If some original SNPs lose eligibility, A0 can have a smaller budget and different members. `a0_in_b` counts A0 hits selected at B. `kept_b` tracks original A hits selected at B.
-- Compare `kept_b`, `kept_k` and `recovered`. At K use the ceiling of the percentage times the shared eligible count, before adding ties. Zero shared sites give zero places. `regained = recovered - kept_k` counts hits admitted by the larger list, including any that had passed B but lost at K. The order of these comparisons matters.
+- Compare `kept_b`, `kept_k` and `recovered`. At K use the ceiling of the percentage times the shared eligible count, before adding ties. Zero shared sites give zero places. `regained = recovered - kept_k` counts hits admitted from K to C, including any that had passed B but lost at K. The order of these comparisons matters.
 - `continuous`, `lost_late`, `returned` and `neither` count original hits selected at both B and C, only B, only C or neither. They describe two checkpoints. A hit counted in `continuous` can still miss K. These four counts plus `unsupported` sum to `primary_selected`.
 - Read gains from C in the opposite direction. `gain_added` counts identities absent from A's grid, `gain_newly_eligible` counts previously ineligible identities and `gain_reranked` counts previously eligible non-hits. Their sum is `sensitivity_selected - recovered`.
 - `reverse_overlap` divides the recovered count by the final list size. `exact_recovery` and `at_least_95pct` are 0/1 indicators calculated from integer counts, blank for an empty primary list. Sum each across pairs for the same contrast, unit, tail and percentage using only the `all` rows.
+
+**Two checks before interpreting a return**
+
+1. If both grids have 1,000 eligible SNPs but only 500 in common, A and C each have ten nominal places at 1%. A0, B and K have five. Even with identical scores at every shared site and the same ten final hits, five hits can drop out at A0 and return at C. Check `restricted_primary_support` in the report. When eligibility shrinks, use `a0_in_b / a0_selected` for recovery after rescoring the shared set if the denominator is positive. The change from K to C measures growth relative to the shared budget.
+2. One extra nominal place can bring back many hits. If ten new SNPs outrank a tie of 60 original hits, ten places at K recover none. Eleven places at C recover all 60. Compare `selected_count` with `nominal_count` before describing the size of the change.
 
 ### Windows can change twice
 
 A0 and B use windows with at least ten **shared eligible SNPs**. B scores those SNPs on the sensitivity grid. B2 recomputes each peak using every eligible sensitivity SNP in those same windows. C then ranks all qualifying sensitivity windows. Window rows use B2 instead of K. Read `kept_b2` alongside `kept_b` and `recovered`.
 
-The eight columns `b000` through `b111` give each supported primary window's path in B, B2, C order. For example, `b101` counts windows selected at B, displaced at B2 and selected again at C. A window with ten eligible sites in each run but only nine in common is `unsupported`. It can still qualify at C. In both units, `recovered = continuous + returned + recovered_unsupported`. Unsupported SNPs cannot be recovered.
+The eight columns `b000` through `b111` give each supported primary window's path in B, B2, C order. For example, `b101` counts windows selected at B, displaced at B2 and selected again at C. B2 and C use identical scores on the shared windows. Moving the cutoff can add or remove shared windows, never both within one tail and percentage.
+
+A window with ten eligible sites in each run but only nine in common is `unsupported`. It can still qualify at C. In both units, `recovered = continuous + returned + recovered_unsupported`. Unsupported SNPs cannot be recovered.
 
 ### Check the denominators and inputs
 
@@ -91,7 +98,9 @@ The `arm` column in `cutoffs.tsv` labels each stage. Compare `eligible_count`, `
 
 In `report.json`, `grid_comparison` distinguishes changes to the grid rule, the panel that defined it, the two focal samples and the actual per-chromosome grid checksums. A different checksum can also reflect a different chromosome label or marker order. For genotype-based rules, new raw outputs record the defining populations and manifest digest. New outputs also hash the sorted sample IDs within each population. Older files may lack this detail. A JSON `null` means unknown or inapplicable. The sample manifest guard still applies. Matching sample IDs alone cannot verify genotypes across changed panels.
 
-For `-t delta_daf`, supply signed raw ΔDAF outputs with ancestral provenance, an orientation array in the count archive and the `pair_polymorphic` column. The reader checks this mask against allele counts. Invariant zeroes stay outside the ranking. A polymorphic zero and opposite fixation (±1) remain eligible with status zero. Check the ancestral source before interpreting changes. Reading this format does not require the ancestral reference file.
+For `-t delta_daf`, supply signed raw ΔDAF outputs with ancestral provenance, an orientation array in the count archive and the `pair_polymorphic` column. The reader checks the mask and reconstructs each valid score from allele counts and orientation. Unknown ancestry requires status 5. Other exclusions can also mask sites. Invariant zeroes stay outside the ranking. A polymorphic zero and opposite fixation (±1) remain eligible with status zero.
+
+The same ancestral source must agree on shared SNPs even when the grids differ. When sources differ, `changed_ancestral_calls` counts discordant orientations (including transitions to or from unknown) on shared markers by chromosome, omitting zero counts. The command flags these differences in `non_grid_differences`. These checks verify consistency with the stored annotation. They cannot establish its accuracy.
 
 ### Reproduce the example in Python
 
@@ -149,7 +158,7 @@ Supply one block per chromosome with equal-length arrays of sorted integer posit
 
 ## Ranking conventions
 
-1. Only finite scores with status zero qualify. Pool them over the supplied chromosomes for each run separately, then split the results by chromosome. A chromosome slice may contain no hits.
+1. Scores must be finite with status zero. Signed ΔDAF also requires `pair_polymorphic=1`. The mask checks whether both alleles occur anywhere in the combined pair, even if only one population has calls. The minimum called count applies to each population separately. Pool eligible scores over the supplied chromosomes for each run, then split the results by chromosome. A chromosome slice may contain no hits.
 2. Select the ceiling of the eligible count times 1% or 5%, including everyone tied at the boundary. All ties share their smallest rank. The rank score is `-log10(rank / eligible_count)`. A percentile identifies a relative tail. It does not imply a particular sign or biological significance.
 3. Window ranks use eligible window extremes. Z-scores use the pooled site mean and population standard deviation for both units. They are undefined for a constant or empty background. The nominal gap is the distance to the next value at the target count. The post-tie gap skips to the next distinct value.
 4. Genomic order breaks ties for display only. For example, 75 sites tied for first can fill a 50-row preview. All 75 still enter the comparison. In Python, `summarize(..., export_all=True)` returns every selected top 5% site in `leaders` and can use substantially more memory. Selection and comparison always include the full ties.
