@@ -87,7 +87,9 @@ print(hits[["CHROM", "variant_pos", "REF", "ALT", "xpehh", tail, "genome_wide_zs
 
 ### Compare hits across two marker grids
 
-Run `exp_heatmap compare-hits` on two raw outputs for the same ordered pair. The [worked example](docs/compare-hits.md) shows how a top SNP can change while its 100 kb window stays selected. The report includes full tie counts, recovery and Jaccard for the top 1% and 5% of XP-EHH, XP-nSL and Hudson FST.
+Run `exp_heatmap compare-hits` on two raw outputs for the same ordered pair. The [worked example](docs/compare-hits.md) shows how a top SNP can change while its 100 kb window stays selected. The report includes full tie counts, recovery and Jaccard for the top 1% and 5% of XP-EHH, XP-nSL, Hudson FST and signed ΔDAF.
+
+Add [`--decompose`](docs/compare-hits.md#why-did-the-list-change) to track original hits as scores, competitors and the number of places change. The comparison holds the nominal number of places on the shared set fixed for one step. Ties can make the actual lists longer.
 
 ## Published v1.3.2 guide
 

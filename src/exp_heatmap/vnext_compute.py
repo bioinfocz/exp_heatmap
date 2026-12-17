@@ -158,6 +158,16 @@ def compute_raw(zarr_dir, panel_file, output_dir, statistic='xpehh', *, assembly
         if statistic in ('xpehh', 'xpnsl'):
             settings['use_threads'] = use_threads
         record = _provenance(metadata, data, panel_file, command)
+        if not legacy:
+            # The full manifest alone cannot distinguish a focal sample change
+            # from a change in other populations used for site selection.
+            record['population_sample_checksums'] = {
+                pop: scientific_hash(sorted(group['sample']))
+                for pop, group in data.panel.groupby('pop')
+            }
+            if frequency_source == 'selected genotypes':
+                record['grid_provenance'] = dict(defining_manifest_checksum=data.manifest_checksum,
+                                                 defining_populations=sorted(data.counts))
         identity = {k: record[k] for k in ('dataset', 'dataset_release', 'individual_manifest_version',
                     'manifest_checksum', 'qc_policy', 'relatedness_policy', 'population_label_source')}
         config_hash = scientific_hash(dict(identity, assembly=assembly, backend=allel.__version__, settings=settings))

@@ -235,3 +235,168 @@ def test_missing_chromosome_is_not_an_absent_hit():
             compare(primary, summarize({1: block, 2: block}, 'xpehh', **dict(pair, **changes)))
     with pytest.raises(InputError, match='status'):
         summarize({1: (*block[:-1], np.array([8]))}, 'xpehh', **pair)
+
+
+def test_decompose_files_and_default_compatibility(tmp_path):
+    primary = _raw(tmp_path, 'chr2')
+    other = tmp_path / 'filtered'
+    _invoke('compute', tmp_path / 'prepared', tmp_path / 'panel.tsv', '--assembly', 'GRCh38',
+            '-t', 'hudson_fst', '--grid-rule', 'uniform_maf', '--threshold', 0.2, '-o', other, '--no-log')
+    basic, extra = tmp_path / 'basic', tmp_path / 'extra'
+    _run(primary, other, basic, '--chromosome', 2)
+    message = _run(primary, other, extra, '--chromosome', 2, '--decompose')
+    assert 'shared background is smaller' in message
+    old, new = [_rows(p / 'comparison.tsv') for p in (basic, extra)]
+    assert 'kept_b' not in old[0]
+    assert all(x.items() <= y.items() for x, y in zip(old, new, strict=True))
+    assert new[0]['kept_b'] == new[0]['kept_k'] == '60'
+    assert new[0]['exact_recovery'] == '1' and new[0]['kept_b2'] == ''
+    assert (basic / 'leaders.tsv').read_bytes() == (extra / 'leaders.tsv').read_bytes()
+    cutoffs = _rows(extra / 'cutoffs.tsv')
+    assert {r['arm'] for r in cutoffs if r['unit'] == 'site'} == {'primary', 'sensitivity', 'A0', 'B', 'K'}
+    assert {r['arm'] for r in cutoffs if r['unit'] == 'window'} == {'primary', 'sensitivity', 'A0', 'B', 'B2'}
+    assert len(cutoffs) == 20
+    info = json.loads((extra / 'report.json').read_text())
+    assert info['decomposition_version'] == 1
+    assert info['restricted_primary_support'] == ['site']
+    assert info['grid_comparison'] == dict(focal_samples_changed=False, grid_rule_changed=True,
+                                          defining_panel_changed=None, different_grid_checksums=[2])
+    for name, digest in info['files'].items():
+        assert sha256_file(extra / name) == digest
+
+
+def test_distinguish_focal_samples_from_grid_defining_panel(tmp_path):
+    _raw(tmp_path, '2')
+    opts = ('--chromosome', 2, '--decompose')
+
+    def make(name, members):
+        panel = tmp_path / f'{name}.tsv'
+        panel.write_text('sample\tpop\n' + members)
+        dest = tmp_path / name
+        _invoke('compute', tmp_path / 'prepared', panel, '--assembly', 'GRCh38', '-t', 'hudson_fst',
+                '--grid-rule', 'uniform_maf', '-o', dest, '--no-log')
+        return dest
+
+    focal = 's1\tNorth_A\ns3\tWest\n'
+    primary = make('first', focal)
+    other = make('second', focal + 's2\tZ\n')
+    swapped = make('swapped', 's2\tNorth_A\ns3\tWest\n')
+    _run(primary, other, tmp_path / 'rejected', *opts, fail='--allow-panel-change')
+
+    def compare_to(dest, label):
+        out = tmp_path / label
+        _run(primary, dest, out, *opts, '--allow-panel-change')
+        return json.loads((out / 'report.json').read_text())
+
+    report = compare_to(other, 'added')
+    assert report['panel_changed']
+    assert report['grid_comparison'] == dict(focal_samples_changed=False, defining_panel_changed=True,
+                                            grid_rule_changed=False, different_grid_checksums=[])
+    assert report['sensitivity']['grid_provenance']['defining_populations'] == ['North_A', 'West', 'Z']
+    assert compare_to(swapped, 'changed')['grid_comparison']['focal_samples_changed']
+
+    # Without the new declarations equal group sizes cannot establish sample identity.
+    sidecar = other / 'pair-0001.json'
+    meta = json.loads(sidecar.read_text())
+    del meta['population_sample_checksums'], meta['grid_provenance']
+    sidecar.write_text(json.dumps(meta))
+    grid = compare_to(other, 'old')['grid_comparison']
+    assert grid['focal_samples_changed'] is grid['defining_panel_changed'] is None
+    for key in ('population_sample_checksums', 'grid_provenance'):
+        sidecar.write_text(json.dumps(dict(meta, **{key: []})))
+        _run(primary, other, tmp_path / 'failed', *opts, '--allow-panel-change', fail=key)
+        assert not (tmp_path / 'failed').exists()
+
+
+def test_delta_daf_raw_interchange(tmp_path):
+    """Make a v2 raw fixture so reading signed scores requires no external reference."""
+    import hashlib
+    from exp_heatmap.vnext_io import scientific_hash
+
+    raw = _raw(tmp_path, '2')
+    counts = raw / 'population-counts.npz'
+    with np.load(counts) as archive:
+        arrays = dict(archive)
+    orientation = np.ones(100, dtype='i1')
+    orientation[0], orientation[1] = -1, 0
+    np.savez_compressed(counts, **arrays, ancestral_orientation=orientation)
+    sidecar = raw / 'pair-0001.json'
+    m = json.loads(sidecar.read_text())
+    m['statistic'] = m['settings']['statistic'] = 'delta_daf'
+    del m['settings']['negative_fst']
+    m['settings']['ancestral'] = {'source': 'INFO/AA'}
+    m['population_counts']['sha256'] = sha256_file(counts)
+    m['input_checksums']['ancestral_source'] = 'a' * 64
+    m['ancestral_provenance'] = dict(sha256='a' * 64, orientation_sha256=hashlib.sha256(orientation).hexdigest())
+    m['status_counts'].update(ok=99, masked=1)
+    identity = {k: m[k] for k in ('assembly', 'dataset', 'dataset_release', 'individual_manifest_version',
+                                  'manifest_checksum', 'qc_policy', 'relatedness_policy',
+                                  'population_label_source', 'settings')}
+    m['scientific_config_hash'] = scientific_hash(dict(identity, backend=m['software_versions']['scikit_allel']))
+    sidecar.write_text(json.dumps(m))
+    table = raw / 'pair-0001.tsv'
+    rows = _rows(table)
+    for i, r in enumerate(rows):
+        del r['hudson_fst']
+        r.update(delta_daf=[1, 'NaN'][i] if i < 2 else (-1 if i < 60 else -0.25),
+                 status_code=int(i == 1) * 5, pair_polymorphic=1)
+
+    def write():
+        with table.open('w') as stream:
+            writer = csv.DictWriter(stream, fieldnames=rows[0], delimiter='\t')
+            writer.writeheader()
+            writer.writerows(rows)
+
+    write()
+    args = ('compare-hits', raw, raw, '-t', 'delta_daf', '--population-a', 'North_A',
+            '--population-b', 'West', '--decompose', '--chromosome', 2, '-o')
+    out = tmp_path / 'out'
+    _invoke(*args, out)
+    assert {(r['tail'], r['primary_eligible'], r['kept_b']) for r in _rows(out / 'comparison.tsv')
+            if r['percent'] == '1' and r['unit'] == 'site'} == {('lower', '99', '58'), ('upper', '99', '1')}
+    rows[0]['pair_polymorphic'] = 0
+    write()
+    _invoke(*args, tmp_path / 'bad', fail='pair_polymorphic')
+    assert not (tmp_path / 'bad').exists()
+
+    # A finite, in-range score with the wrong sign would swap the two tails.
+    rows[0].update(pair_polymorphic=1, delta_daf=-1)
+    write()
+    _invoke(*args, tmp_path / 'wrong', fail='allele counts or ancestral orientation')
+    assert not (tmp_path / 'wrong').exists()
+    rows[0]['delta_daf'] = 1
+    write()
+
+    # A second mask may exclude a known call. Unknown calls always have status 5.
+    other = tmp_path / 'other'
+    shutil.copytree(raw, other)
+    rows[2].update(delta_daf='NaN', status_code=5)
+    m['status_counts'].update(ok=98, masked=2)
+    sidecar.write_text(json.dumps(m))
+    write()
+    basic = tmp_path / 'basic'
+    _invoke(*(x for x in args if x != '--decompose'), basic)
+    assert 'kept_k' not in _rows(basic / 'comparison.tsv')[0]
+    assert _rows(basic / 'comparison.tsv')[0]['primary_eligible'] == '98'
+    rows[1], rows[3] = dict(rows[1], delta_daf=-1, status_code=0), dict(rows[3], delta_daf='NaN', status_code=5)
+    write()
+    _invoke(*args, tmp_path / 'unmasked', fail='Ancestral masking')
+    rows[1].update(delta_daf='NaN', status_code=5)
+    rows[3].update(delta_daf=-1, status_code=0)
+
+    # Both files can be internally consistent yet contradict a common source.
+    orientation[0] = 1
+    rows[0]['delta_daf'] = -1
+    np.savez_compressed(counts, **arrays, ancestral_orientation=orientation)
+    m['population_counts']['sha256'] = sha256_file(counts)
+    m['ancestral_provenance']['orientation_sha256'] = hashlib.sha256(orientation).hexdigest()
+    sidecar.write_text(json.dumps(m))
+    write()
+    changed = (args[0], raw, other, *args[3:])
+    _invoke(*changed, tmp_path / 'conflict', fail='Conflicting ancestral orientation')
+    assert not (tmp_path / 'conflict').exists()
+    m['ancestral_provenance']['sha256'] = m['input_checksums']['ancestral_source'] = 'b' * 64
+    sidecar.write_text(json.dumps(m))
+    assert 'ancestral_orientation' in _invoke(*changed, tmp_path / 'different')
+    report = json.loads((tmp_path / 'different/report.json').read_text())
+    assert report['changed_ancestral_calls'] == {'2': 1}

@@ -9,7 +9,7 @@ from .normalize import _ZScale
 from .vnext_io import InputError, validate_label
 from .vnext_stats import STATUS_CODES
 
-STATISTICS = ('xpehh', 'xpnsl', 'hudson_fst')
+STATISTICS = ('xpehh', 'xpnsl', 'hudson_fst', 'delta_daf')
 PERCENTS = (1, 5)
 LEADER_LIMIT = 50
 WINDOW_SIZE_BP = 100_000
@@ -47,11 +47,13 @@ class _Block:
     keys: np.ndarray
 
 
-def _parse_block(chrom, block):
-    if not isinstance(block, tuple) or len(block) != 5:
-        raise InputError(f'Expected (pos, ref, alt, values, status) for chromosome {chrom}')
+def _parse_block(chrom, block, statistic):
+    daf = statistic == 'delta_daf'
+    if not isinstance(block, tuple) or len(block) != (6 if daf else 5):
+        extra = ', pair_polymorphic' if daf else ''
+        raise InputError(f'Expected (pos, ref, alt, values, status{extra}) for chromosome {chrom}')
     arrays = tuple(np.asarray(x) for x in block)
-    pos, ref, alt, values, status = arrays
+    pos, ref, alt, values, status = arrays[:5]
     if any(x.ndim != 1 or x.shape != pos.shape for x in arrays):
         raise InputError(f'Expected equal length 1D arrays for chromosome {chrom}')
     if pos.dtype.kind not in 'iu' or (len(pos) and int(pos.max()) > np.iinfo(np.int64).max):
@@ -69,6 +71,14 @@ def _parse_block(chrom, block):
     if values.dtype.kind not in 'fiu':
         raise InputError('Expected numeric raw statistic values')
     values = values.astype(np.float64, copy=False)
+    eligible = (status == 0) & np.isfinite(values)
+    if daf:
+        poly = arrays[5]
+        if poly.dtype.kind not in 'biu' or not np.isin(poly, (0, 1)).all():
+            raise InputError('Expected a binary pair_polymorphic mask for delta_daf')
+        if (eligible & ((np.abs(values) > 1) | ((poly == 0) & (values != 0)))).any():
+            raise InputError('Invalid delta_daf range or nonzero pair-invariant score')
+        eligible &= poly != 0
     keys = _keys(pos, ref, alt)
     # Split records may arrive in different allele orders at the same coordinate.
     if (pos[1:] == pos[:-1]).any():
@@ -76,8 +86,8 @@ def _parse_block(chrom, block):
         keys = keys[order]
         if (keys[1:] == keys[:-1]).any():
             raise InputError(f'Duplicate (position, REF, ALT) on chromosome {chrom}')
-        pos, ref, alt, values, status = (x[order] for x in (pos, ref, alt, values, status))
-    return _Block(pos, ref, alt, values, (status == 0) & np.isfinite(values), keys)
+        pos, ref, alt, values, eligible = (x[order] for x in (pos, ref, alt, values, eligible))
+    return _Block(pos, ref, alt, values, eligible, keys)
 
 
 def _gap(a, b):
@@ -97,14 +107,15 @@ def _rank_score(rank, n):
     return float(-np.log10(rank / n)) if rank < n else 0.0
 
 
-def _cutoff(pooled, scale, statistic, unit, tail, percent):
+def _cutoff(pooled, scale, statistic, unit, tail, percent, *, nominal=None):
     n = len(pooled)
     # Integer ceiling avoids accidentally selecting eight of 140 sites at 5%.
-    nominal = (n * percent + 99) // 100
+    if nominal is None:
+        nominal = (n * percent + 99) // 100
     ordered = pooled[::-1] if tail == 'upper' else pooled
-    value = float(ordered[nominal - 1]) if n else None
+    value = float(ordered[nominal - 1]) if nominal else None
     rank, selected, ties = None, 0, 0
-    if n:
+    if nominal:
         left, right = (int(np.searchsorted(pooled, value, side)) for side in ('left', 'right'))
         ties = right - left
         selected = n - left if tail == 'upper' else right
@@ -113,7 +124,7 @@ def _cutoff(pooled, scale, statistic, unit, tail, percent):
     row = dict(statistic=statistic, unit=unit, tail=tail, percent=percent, eligible_count=n,
                nominal_count=nominal, selected_count=selected, actual_fraction=selected / n if n else None,
                boundary_tie_count=ties, extra_tied_count=selected - nominal, cutoff_rank=rank,
-               cutoff_value=value, cutoff_rank_score=_rank_score(rank, n) if n else None, cutoff_z_score=z)
+               cutoff_value=value, cutoff_rank_score=_rank_score(rank, n) if nominal else None, cutoff_z_score=z)
     for label, i in [('nominal', nominal), ('post_tie', selected)]:
         other = ordered[i] if i < n else None
         row[label + '_raw_gap'] = _gap(value, other)
@@ -221,11 +232,18 @@ def summarize(blocks, statistic, *, assembly, population_a, population_b, export
     Pass a mapping from positive integer chromosome to (pos, ref, alt, raw, status)
     arrays. Supply one-based, sorted SNP positions and byte alleles of dtype S1.
     The keys explicitly declare the ranking background. Include empty blocks for
-    analysed chromosomes with zero markers. Only finite, status-zero scores qualify.
+    analysed chromosomes with zero markers. Scores must be finite with status zero.
+    For delta_daf append a sixth array, the binary pair_polymorphic mask.
+    Only scores with pair_polymorphic equal to one qualify for delta_daf.
 
     The default leaders list contains at most 50 sites per tail. Set export_all
     to include all top 5% sites with ties. Neither choice limits compare().
     """
+    parsed = _parse_blocks(blocks, statistic, assembly, population_a, population_b)
+    return _summarize(parsed, _background(parsed), statistic, assembly, population_a, population_b, export_all)
+
+
+def _parse_blocks(blocks, statistic, assembly, population_a, population_b):
     if statistic not in STATISTICS:
         raise InputError(f'Expected one of {STATISTICS}')
     for name, value in [('assembly', assembly), ('population_a', population_a), ('population_b', population_b)]:
@@ -237,10 +255,10 @@ def summarize(blocks, statistic, *, assembly, population_a, population_b, export
     if any(isinstance(k, (bool, np.bool_)) or not isinstance(k, (int, np.integer))
            or not 1 <= int(k) <= np.iinfo(np.int64).max for k in blocks):
         raise InputError('Expected positive integer chromosome keys')
-    parsed = {int(k): _parse_block(k, blocks[k]) for k in sorted(blocks)}
-    chroms = tuple(parsed)
-    tails = ('upper',) if statistic == 'hudson_fst' else ('upper', 'lower')
-    sites = {k: _Selection(b.keys, b.eligible) for k, b in parsed.items()}
+    return {int(k): _parse_block(k, blocks[k], statistic) for k in sorted(blocks)}
+
+
+def _background(parsed):
     windows, extrema = {}, {}
     for k, b in parsed.items():
         windows[k], extrema[k] = _windows(b)
@@ -249,7 +267,14 @@ def summarize(blocks, statistic, *, assembly, population_a, population_b, export
     # scale, but window ranks use the distribution of eligible window extrema.
     pooled = np.concatenate([b.values[b.eligible] for b in parsed.values()])
     pooled.sort()
-    scale = _ZScale.fit(pooled)
+    return pooled, _ZScale.fit(pooled), windows, extrema
+
+
+def _summarize(parsed, background, statistic, assembly, population_a, population_b, export_all=False):
+    pooled, scale, windows, extrema = background
+    chroms = tuple(parsed)
+    tails = ('upper',) if statistic == 'hudson_fst' else ('upper', 'lower')
+    sites = {k: _Selection(b.keys, b.eligible) for k, b in parsed.items()}
     cutoffs, leaders = [], []
     for tail in tails:
         peaks = np.sort(np.concatenate([extrema[k][tail] for k in chroms]))
