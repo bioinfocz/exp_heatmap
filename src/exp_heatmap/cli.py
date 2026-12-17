@@ -42,14 +42,17 @@ cli.add_command(normalize_cmd)
              context_settings=CONTEXT_SETTINGS)
 @click.argument('primary', type=click.Path(exists=True))
 @click.argument('sensitivity', type=click.Path(exists=True))
-@click.option('-t', '--statistic', type=click.Choice(['xpehh', 'xpnsl', 'hudson_fst']), required=True)
+@click.option('-t', '--statistic', type=click.Choice(['xpehh', 'xpnsl', 'hudson_fst', 'delta_daf']), required=True)
 @click.option('--population-a', required=True, help='First population in the stored order.')
 @click.option('--population-b', required=True, help='Second population in the stored order.')
 @click.option('--chromosome', 'chromosomes', type=click.IntRange(1, 22), multiple=True,
               help='Repeat for an explicit diagnostic background. Default: autosomes 1-22.')
 @click.option('--allow-panel-change', is_flag=True, help='Allow a deliberate change of sample manifest.')
+@click.option('--decompose', is_flag=True,
+              help='Track hits through rescoring, competition at a fixed site count, and list expansion.')
 @click.option('-o', '--out', required=True, type=click.Path(), help='New or empty report directory.')
-def compare_hits_cmd(primary, sensitivity, statistic, population_a, population_b, chromosomes, allow_panel_change, out):
+def compare_hits_cmd(primary, sensitivity, statistic, population_a, population_b, chromosomes,
+                     allow_panel_change, decompose, out):
     """Compare top 1% and 5% hits for the same ordered pair in two raw compute outputs.
 
     Supply two directories or raw pair TSVs. Rank each input across the entire
@@ -61,11 +64,13 @@ def compare_hits_cmd(primary, sensitivity, statistic, population_a, population_b
     try:
         report = comparison_report(primary, sensitivity, out, statistic=statistic, population_a=population_a,
                                    population_b=population_b, chromosomes=chromosomes or None,
-                                   allow_panel_change=allow_panel_change, command=list(sys.argv))
+                                   allow_panel_change=allow_panel_change, decompose=decompose, command=list(sys.argv))
     except (ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
     if report['panel_changed']:
         click.echo('Sample manifests differ. Check the focal samples before interpreting recovery.', err=True)
+    if decompose and report['grid_comparison']['focal_samples_changed']:
+        click.echo('The focal samples changed. The comparison includes that effect.', err=True)
     if report['non_grid_differences']:
         fields = ', '.join(report['non_grid_differences'])
         click.echo(f'Warning about differences beyond the grid ({fields}). See report.json for both runs.', err=True)
