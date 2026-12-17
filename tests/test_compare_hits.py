@@ -244,7 +244,8 @@ def test_decompose_files_and_default_compatibility(tmp_path):
             '-t', 'hudson_fst', '--grid-rule', 'uniform_maf', '--threshold', 0.2, '-o', other, '--no-log')
     basic, extra = tmp_path / 'basic', tmp_path / 'extra'
     _run(primary, other, basic, '--chromosome', 2)
-    _run(primary, other, extra, '--chromosome', 2, '--decompose')
+    message = _run(primary, other, extra, '--chromosome', 2, '--decompose')
+    assert 'shared background is smaller' in message
     old, new = [_rows(p / 'comparison.tsv') for p in (basic, extra)]
     assert 'kept_b' not in old[0]
     assert all(x.items() <= y.items() for x, y in zip(old, new, strict=True))
@@ -257,6 +258,7 @@ def test_decompose_files_and_default_compatibility(tmp_path):
     assert len(cutoffs) == 20
     info = json.loads((extra / 'report.json').read_text())
     assert info['decomposition_version'] == 1
+    assert info['restricted_primary_support'] == ['site']
     assert info['grid_comparison'] == dict(focal_samples_changed=False, grid_rule_changed=True,
                                           defining_panel_changed=None, different_grid_checksums=[2])
     for name, digest in info['files'].items():
@@ -356,3 +358,45 @@ def test_delta_daf_raw_interchange(tmp_path):
     write()
     _invoke(*args, tmp_path / 'bad', fail='pair_polymorphic')
     assert not (tmp_path / 'bad').exists()
+
+    # A finite, in-range score with the wrong sign would swap the two tails.
+    rows[0].update(pair_polymorphic=1, delta_daf=-1)
+    write()
+    _invoke(*args, tmp_path / 'wrong', fail='allele counts or ancestral orientation')
+    assert not (tmp_path / 'wrong').exists()
+    rows[0]['delta_daf'] = 1
+    write()
+
+    # A second mask may exclude a known call. Unknown calls always have status 5.
+    other = tmp_path / 'other'
+    shutil.copytree(raw, other)
+    rows[2].update(delta_daf='NaN', status_code=5)
+    m['status_counts'].update(ok=98, masked=2)
+    sidecar.write_text(json.dumps(m))
+    write()
+    basic = tmp_path / 'basic'
+    _invoke(*(x for x in args if x != '--decompose'), basic)
+    assert 'kept_k' not in _rows(basic / 'comparison.tsv')[0]
+    assert _rows(basic / 'comparison.tsv')[0]['primary_eligible'] == '98'
+    rows[1], rows[3] = dict(rows[1], delta_daf=-1, status_code=0), dict(rows[3], delta_daf='NaN', status_code=5)
+    write()
+    _invoke(*args, tmp_path / 'unmasked', fail='Ancestral masking')
+    rows[1].update(delta_daf='NaN', status_code=5)
+    rows[3].update(delta_daf=-1, status_code=0)
+
+    # Both files can be internally consistent yet contradict a common source.
+    orientation[0] = 1
+    rows[0]['delta_daf'] = -1
+    np.savez_compressed(counts, **arrays, ancestral_orientation=orientation)
+    m['population_counts']['sha256'] = sha256_file(counts)
+    m['ancestral_provenance']['orientation_sha256'] = hashlib.sha256(orientation).hexdigest()
+    sidecar.write_text(json.dumps(m))
+    write()
+    changed = (args[0], raw, other, *args[3:])
+    _invoke(*changed, tmp_path / 'conflict', fail='Conflicting ancestral orientation')
+    assert not (tmp_path / 'conflict').exists()
+    m['ancestral_provenance']['sha256'] = m['input_checksums']['ancestral_source'] = 'b' * 64
+    sidecar.write_text(json.dumps(m))
+    assert 'ancestral_orientation' in _invoke(*changed, tmp_path / 'different')
+    report = json.loads((tmp_path / 'different/report.json').read_text())
+    assert report['changed_ancestral_calls'] == {'2': 1}

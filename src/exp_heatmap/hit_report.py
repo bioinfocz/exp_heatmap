@@ -7,7 +7,7 @@ import re
 import numpy as np
 
 from .hit_decomposition import decompose as decompose_hits
-from .hits import LEADER_LIMIT, MIN_WINDOW_SITES, PERCENTS, WINDOW_SIZE_BP, compare, summarize
+from .hits import LEADER_LIMIT, MIN_WINDOW_SITES, PERCENTS, WINDOW_SIZE_BP, _keys, _lookup, compare, summarize
 from .normalize import _chunks, _counts_path, _expected_markers, _paths, _read_shard
 from .run_failure import report_failures
 from .vnext_io import InputError, input_data, output_directory, run_provenance, scientific_hash, sha256_file, write_json
@@ -179,8 +179,8 @@ def _grid_comparison(left, right):
     )
 
 
-def _daf_mask(shard, n, checksums):
-    """Read the signed ΔDAF raw format even in a checkout without the compute command for it."""
+def _daf_expected(shard, n, checksums):
+    """Reconstruct signed DAF_A minus DAF_B independently of the raw TSV."""
     m = shard.meta
     source = _counts_path(m['population_counts'], shard.path.parent, checksums)
     with np.load(source, allow_pickle=False) as archive:
@@ -203,9 +203,41 @@ def _daf_mask(shard, n, checksums):
             pair.append(values[:, [i, j]])
             del values
     ac, an = pair
-    if (an < 0).any() or (ac < 0).any() or (ac > an).any():
+    if (an < 0).any() or (an > np.iinfo(np.int32).max).any() or (ac < 0).any() or (ac > an).any():
         raise InputError(f'Invalid allele counts in {source}')
-    return (ac > 0).any(axis=1) & (ac < an).any(axis=1), orientation
+    minimum = m['settings'].get('min_haplotypes')
+    if type(minimum) is not int or minimum < 1:
+        raise InputError(f'Invalid min_haplotypes in {shard.path}')
+    # Subtract exact integers before dividing so equal frequencies keep their ties.
+    n_a, n_b = an.T.astype(np.int64)
+    numerator = (ac[:, 0].astype(np.int64) * n_b - ac[:, 1].astype(np.int64) * n_a) * orientation
+    usable = (n_a >= max(2, minimum)) & (n_b >= max(2, minimum))
+    expected = np.divide(numerator, n_a * n_b, where=usable, out=np.full(n, np.nan))
+    poly = (ac > 0).any(axis=1) & (ac < an).any(axis=1)
+    return poly, orientation, expected
+
+
+def _orientation_index(pos, ref, alt, orientation):
+    keys = _keys(pos, ref, alt)
+    if (pos[1:] == pos[:-1]).any():
+        order = np.argsort(keys, kind='stable')
+        return keys[order], orientation[order]
+    return keys, orientation
+
+
+def _check_polarization(first, second, left, right):
+    """Compare calls only at matching SNPs. Whole-array hashes depend on the grid."""
+    changed = {}
+    for chrom, (keys, orientation) in first.items():
+        other, calls = second[chrom]
+        found, index = _lookup(keys, other)
+        count = int(np.count_nonzero(orientation[found] != calls[index[found]]))
+        if count:
+            if (left[chrom].meta['input_checksums']['ancestral_source'] ==
+                    right[chrom].meta['input_checksums']['ancestral_source']):
+                raise InputError(f'Conflicting ancestral orientation for the same source on chromosome {chrom}')
+            changed[str(chrom)] = count
+    return changed
 
 
 def _read_block(shard):
@@ -217,7 +249,7 @@ def _read_block(shard):
     pos, ref, alt = (markers[k] for k in ('variant_pos', 'REF', 'ALT'))
     n = len(pos)
     if stat == 'delta_daf':
-        poly, orientation = _daf_mask(shard, n, checksums)
+        poly, orientation, expected_daf = _daf_expected(shard, n, checksums)
         markers['pair_polymorphic'] = poly
     if n != meta.get('row_count') or n != meta.get('grid_marker_count'):
         raise InputError(f'Marker count disagrees with sidecar in {path}')
@@ -254,18 +286,24 @@ def _read_block(shard):
     if meta.get('status_counts') != {k: int(observed[v]) for k, v in STATUS_CODES.items()}:
         raise InputError(f'status_counts disagree with {path}')
     if stat == 'delta_daf':
-        if not np.array_equal(status == STATUS_CODES['masked'], orientation == 0):
+        # Unknown ancestry always masks a site, but other masks are possible too.
+        if ((orientation == 0) & (status != STATUS_CODES['masked'])).any():
             raise InputError(f'Ancestral masking disagrees with status_code in {path}')
-        return pos, ref, alt, scores, status, poly
-    return pos, ref, alt, scores, status
+        ok = status == STATUS_CODES['ok']
+        if not np.array_equal(scores[ok], expected_daf[ok]):
+            raise InputError(f'delta_daf disagrees with allele counts or ancestral orientation in {path}')
+        return (pos, ref, alt, scores, status, poly), _orientation_index(pos, ref, alt, orientation)
+    return (pos, ref, alt, scores, status), None
 
 
 def _arm(config, shards, context, decompose):
-    blocks, evidence = {}, {}
+    blocks, evidence, orientations = {}, {}, {}
     for chrom, shard in sorted(shards.items()):
         context.update(input_shard=str(shard.path), chromosome=str(chrom))
         with input_data(shard.path):
-            blocks[chrom] = _read_block(shard)
+            blocks[chrom], calls = _read_block(shard)
+            if calls is not None:
+                orientations[chrom] = calls
         checksums = shard.meta['input_checksums']
         evidence[str(chrom)] = dict(grid_checksum=shard.meta['grid_checksum'],
                                     input_checksums={k: checksums[k] for k in ('selected_genotypes', 'prepared_vcf', 'ancestral_source')
@@ -286,10 +324,10 @@ def _arm(config, shards, context, decompose):
         samples = config.get('population_sample_checksums')
         pair = config['population_a'], config['population_b']
         record['focal_sample_checksums'] = {p: samples[p] for p in pair} if samples else None
-        return blocks, record
+        return blocks, record, orientations
     summary = summarize(blocks, config['statistic'], assembly=config['assembly'],
                         population_a=config['population_a'], population_b=config['population_b'])
-    return summary, record
+    return summary, record, orientations
 
 
 def _table(path, rows, columns=None):
@@ -314,8 +352,12 @@ def comparison_report(primary, sensitivity, output, *, statistic, population_a, 
 
         labels = dict(population_a=population_a, population_b=population_b)
         grid = _grid_comparison(left, right) if decompose else None
-        ref, ref_meta = _arm(*left, context, decompose)
-        alt, alt_meta = _arm(*right, context, decompose)
+        ref, ref_meta, first = _arm(*left, context, decompose)
+        alt, alt_meta, second = _arm(*right, context, decompose)
+        changed_calls = _check_polarization(first, second, left[1], right[1])
+        if changed_calls:
+            differences = sorted(set(differences) | {'ancestral_orientation'})
+        del first, second
         if decompose:
             detail = decompose_hits(ref, alt, statistic, assembly=left[0]['assembly'], **labels)
             ref, alt, results = detail.primary, detail.sensitivity, detail.comparison
@@ -342,8 +384,12 @@ def comparison_report(primary, sensitivity, output, *, statistic, population_a, 
                       window_size_bp=WINDOW_SIZE_BP, min_window_sites=MIN_WINDOW_SITES,
                       leader_limit_per_tail=LEADER_LIMIT, files={f.name: sha256_file(f) for f in stage.glob('*.tsv')},
                       software_versions=run_provenance(command)['software_versions'])
+        if statistic == 'delta_daf':
+            report['changed_ancestral_calls'] = changed_calls
         if decompose:
-            report.update(decomposition_version=1, grid_comparison=grid,
+            reduced = sorted({r['unit'] for r in results if r['chromosome'] == 'all'
+                              and r['shared_eligible'] < r['primary_eligible']})
+            report.update(decomposition_version=1, grid_comparison=grid, restricted_primary_support=reduced,
                           site_stages=['primary', 'A0', 'B', 'K', 'sensitivity'],
                           window_stages=['primary', 'A0', 'B', 'B2', 'sensitivity'])
         write_json(stage / 'report.json', report)
