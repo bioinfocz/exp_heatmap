@@ -1,6 +1,6 @@
 # Which selection signals survive a different marker list?
 
-`compare-hits` answers a directional question for one population pair. Of the sites or windows in the primary top 1% (or 5%), how many also qualify in the sensitivity run? It reports both tails separately for XP-EHH and XP-nSL, and the upper tail for Hudson FST.
+`compare-hits` answers a directional question for one population pair. Of the sites or windows in the primary top 1% (or 5%), how many also qualify in the sensitivity run? It reports both tails separately for XP-EHH, XP-nSL and signed ΔDAF, and the upper tail for Hudson FST.
 
 ## Run it from the command line
 
@@ -41,16 +41,78 @@ Choose a new or empty output directory. Three tab-separated tables and a JSON re
 | `leaders.tsv` | A preview of up to 50 top 5% sites per tail in each run, with coordinates, alleles, raw values, ranks, z-scores and gaps. `tie_truncated=True` marks a tied group split by the preview limit. |
 | `report.json` | Pair, assembly, chromosome coverage, panel change, settings, eligibility totals, input and output checksums and a `preview_splits_tie` flag per tail. |
 
-The primary list is A and the sensitivity list is B. **Recovery** divides the shared count by the size of A. **Jaccard** divides the same count by the number selected in either list. If all 60 primary sites survive and B contains 150, recovery is 100% and Jaccard is 40%. Report both list sizes. Undefined fractions are blank in the TSVs and `None` in Python.
+The primary list is A and the final sensitivity list is C. **Recovery** divides the shared count by the size of A. **Jaccard** divides the same count by the number selected in either list. If all 60 primary sites survive and C contains 150, recovery is 100% and Jaccard is 40%. Report both list sizes. Undefined fractions are blank in the TSVs and `None` in Python.
 
 Each primary hit has exactly one outcome.
 
-- `recovered` means selected in the same tail in B.
-- `absent` means the exact SNP or the entire window is missing from B's marker grid.
-- `ineligible` means present but excluded from ranking in B.
-- `below_cutoff` means still eligible but outside B's selected tail.
+- `recovered` means selected in the same tail in C.
+- `absent` means the exact SNP or the entire window is missing from C's marker grid.
+- `ineligible` means present but excluded from ranking in C.
+- `below_cutoff` means still eligible but outside C's selected tail.
 
 A SNP matches on chromosome, one-based position, REF and ALT. Fixed 100 kb windows start at base 1. Each needs ten eligible sites. A window is ranked by its highest or lowest score for the corresponding tail. The leading SNP may move within a recovered window. For windows, `recovered_sites_primary` and `recovered_sites_sensitivity` count eligible sites in the shared windows on each side.
+
+## Why did the list change?
+
+A **grid rule** determines which SNPs enter a scan. The **grid** is the resulting set of SNPs for a specific input and population set. A wider grid may change the scores of the original SNPs. It also introduces competitors and can give the top 1% more places. To measure these effects in sequence, run one command.
+
+```sh
+exp_heatmap compare-hits raw/primary raw/sensitivity \
+  -t xpehh --population-a CEU --population-b YRI --decompose -o breakdown
+```
+
+Look at the `chromosome=all` rows in `comparison.tsv`. Follow the same original hits throughout. For example, suppose a scan starts with 200 eligible SNPs and grows to 400. All 200 original SNPs remain eligible. The first two hits are X and Y.
+
+| Stage in `cutoffs.tsv` | Which candidates compete? | Example top 1% in order |
+|---|---|---|
+| `primary` (A) | Original scores on all original eligible SNPs | X, Y |
+| `A0` | Original scores on SNPs eligible in both runs | X, Y |
+| `B` | Sensitivity scores on those same SNPs | X, Z |
+| `K` | All eligible sensitivity SNPs with the nominal number of places from A0 | New SNP, X |
+| `sensitivity` (C) | All eligible sensitivity SNPs with their own top 1% | New SNP, X, Z, Y |
+
+Final recovery is 100%. X kept a place throughout. Y dropped out at B and returned only when the list grew to four. Z was already eligible in the original run. The new SNP entered on the wider grid.
+
+- Check `shared_eligible`, `a0_selected` and `a_in_a0` first. If some original SNPs lose eligibility, A0 can have a smaller budget and different members. `a0_in_b` counts A0 hits selected at B. `kept_b` tracks original A hits selected at B.
+- Compare `kept_b`, `kept_k` and `recovered`. At K use the ceiling of the percentage times the shared eligible count, before adding ties. Zero shared sites give zero places. `regained = recovered - kept_k` counts hits admitted by the larger list, including any that had passed B but lost at K. The order of these comparisons matters.
+- `continuous`, `lost_late`, `returned` and `neither` count original hits selected at both B and C, only B, only C or neither. They describe two checkpoints. A hit counted in `continuous` can still miss K. These four counts plus `unsupported` sum to `primary_selected`.
+- Read gains from C in the opposite direction. `gain_added` counts identities absent from A's grid, `gain_newly_eligible` counts previously ineligible identities and `gain_reranked` counts previously eligible non-hits. Their sum is `sensitivity_selected - recovered`.
+- `reverse_overlap` divides the recovered count by the final list size. `exact_recovery` and `at_least_95pct` are 0/1 indicators calculated from integer counts, blank for an empty primary list. Sum each across pairs for the same contrast, unit, tail and percentage using only the `all` rows.
+
+### Windows can change twice
+
+A0 and B use windows with at least ten **shared eligible SNPs**. B scores those SNPs on the sensitivity grid. B2 recomputes each peak using every eligible sensitivity SNP in those same windows. C then ranks all qualifying sensitivity windows. Window rows use B2 instead of K. Read `kept_b2` alongside `kept_b` and `recovered`.
+
+The eight columns `b000` through `b111` give each supported primary window's path in B, B2, C order. For example, `b101` counts windows selected at B, displaced at B2 and selected again at C. A window with ten eligible sites in each run but only nine in common is `unsupported`. It can still qualify at C. In both units, `recovered = continuous + returned + recovered_unsupported`. Unsupported SNPs cannot be recovered.
+
+### Check the denominators and inputs
+
+The `arm` column in `cutoffs.tsv` labels each stage. Compare `eligible_count`, `nominal_count` and `selected_count`. Every cutoff retains its complete tie. A0 and B use their respective shared-site score distributions for z-scores. K and B2 use C's full site distribution. The leader preview still covers only the endpoints. Omitting `--decompose` preserves the original tables.
+
+In `report.json`, `grid_comparison` distinguishes changes to the grid rule, the panel that defined it, the two focal samples and the actual per-chromosome grid checksums. A different checksum can also reflect a different chromosome label or marker order. For genotype-based rules, new raw outputs record the defining populations and manifest digest. New outputs also hash the sorted sample IDs within each population. Older files may lack this detail. A JSON `null` means unknown or inapplicable. The sample manifest guard still applies. Matching sample IDs alone cannot verify genotypes across changed panels.
+
+For `-t delta_daf`, supply signed raw ΔDAF outputs with ancestral provenance, an orientation array in the count archive and the `pair_polymorphic` column. The reader checks this mask against allele counts. Invariant zeroes stay outside the ranking. A polymorphic zero and opposite fixation (±1) remain eligible with status zero. Check the ancestral source before interpreting changes. Reading this format does not require the ancestral reference file.
+
+### Reproduce the example in Python
+
+```python
+import numpy as np
+from exp_heatmap.hit_decomposition import decompose
+
+def data(values):
+    n = len(values)
+    return {1: (np.arange(1, n + 1), np.full(n, b"A"), np.full(n, b"C"),
+                np.asarray(values), np.zeros(n, dtype="u1"))}
+
+a = data([9, 8] + [0] * 198)
+c = data([9, 7, 8] + [0] * 197 + [10] + [0] * 199)
+result = decompose(a, c, "xpehh", assembly="GRCh38", population_a="A", population_b="B")
+r = next(x for x in result.comparison if x["chromosome"] == "all"
+         and x["unit"] == "site" and x["tail"] == "upper" and x["percent"] == 1)
+assert (r["primary_selected"], r["kept_b"], r["kept_k"], r["recovered"]) == (2, 1, 1, 2)
+```
+
+Supply blocks as in the example below. For signed ΔDAF, append a sixth array containing the binary pair-polymorphic mask. The Python caller supplies the input provenance and is responsible for matching samples and settings. This calculation holds both chromosome mappings in memory. Process one population pair at a time.
 
 ## Try a peak shift in Python
 
